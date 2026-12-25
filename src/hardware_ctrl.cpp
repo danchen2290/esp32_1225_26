@@ -8,8 +8,9 @@ namespace {
     float currentBrightness = 180.0f;
     volatile uint32_t testUntilMs = 0;
 
-    // 250Hz 逐灯珠错相时间抖动（误差扩散）累积器，支持亮度 1 也实现无频闪平滑呼吸
-    float ditherErr[WS2812_COUNT][3] = {};
+    // 仅在目标 RGB 变化时刷新灯带，彻底避免重复 show() 打断 WS2812 内部 PWM
+    bool hasShownColor = false;
+    uint32_t lastShownColor = 0;
 
     uint32_t lastNightCheckMs = 0;
     bool cachedIsNight = false;
@@ -32,72 +33,30 @@ namespace {
         }
     }
 
-    void resetDither() {
-        for (uint16_t i = 0; i < WS2812_COUNT; ++i) {
-            // 双灯珠错开半个周期（0.0 / 0.5），降低极低亮度下的总体光通量波动
-            float initPhase = static_cast<float>(i) / static_cast<float>(WS2812_COUNT);
-            ditherErr[i][0] = initPhase;
-            ditherErr[i][1] = initPhase;
-            ditherErr[i][2] = initPhase;
-        }
-    }
-
     void showScaledStatic(uint8_t baseR, uint8_t baseG, uint8_t baseB, float scale) {
-        resetDither();
-        if (scale <= 0.0f || (baseR == 0 && baseG == 0 && baseB == 0)) {
-            strip.clear();
-            strip.show();
+        uint32_t nextColor = 0;
+        if (scale > 0.0f && (baseR > 0 || baseG > 0 || baseB > 0)) {
+            int r = constrain(static_cast<int>(lroundf(static_cast<float>(baseR) * scale)), 0, 255);
+            int g = constrain(static_cast<int>(lroundf(static_cast<float>(baseG) * scale)), 0, 255);
+            int b = constrain(static_cast<int>(lroundf(static_cast<float>(baseB) * scale)), 0, 255);
+            // 极低亮度时保留最大值通道为 1，避免全黑或灰/白色偏红
+            if (r == 0 && g == 0 && b == 0) {
+                uint8_t maxCh = max(baseR, max(baseG, baseB));
+                if (baseR == maxCh) r = 1;
+                if (baseG == maxCh) g = 1;
+                if (baseB == maxCh) b = 1;
+            }
+            nextColor = strip.Color(static_cast<uint8_t>(r),
+                                    static_cast<uint8_t>(g),
+                                    static_cast<uint8_t>(b));
+        }
+
+        if (hasShownColor && nextColor == lastShownColor) {
             return;
         }
-        int r = constrain(static_cast<int>(lroundf(static_cast<float>(baseR) * scale)), 0, 255);
-        int g = constrain(static_cast<int>(lroundf(static_cast<float>(baseG) * scale)), 0, 255);
-        int b = constrain(static_cast<int>(lroundf(static_cast<float>(baseB) * scale)), 0, 255);
-        // 极低亮度（如夜间设为 1）时保留最大值通道为 1，避免常亮全黑或灰/白色偏红
-        if (r == 0 && g == 0 && b == 0) {
-            uint8_t maxCh = max(baseR, max(baseG, baseB));
-            if (baseR == maxCh) r = 1;
-            if (baseG == maxCh) g = 1;
-            if (baseB == maxCh) b = 1;
-        }
-        fillAllLeds(strip.Color(static_cast<uint8_t>(r),
-                                static_cast<uint8_t>(g),
-                                static_cast<uint8_t>(b)));
-        strip.show();
-    }
-
-    void showScaledDithered(uint8_t baseR, uint8_t baseG, uint8_t baseB, float scale) {
-        if (scale <= 0.0f || (baseR == 0 && baseG == 0 && baseB == 0)) {
-            resetDither();
-            strip.clear();
-            strip.show();
-            return;
-        }
-
-        // 限制主通道每帧平均占空比 >= 0.30（>= 75Hz），在保留亮度 1 呼吸感的同时避免波谷低频闪烁
-        uint8_t maxCh = max(baseR, max(baseG, baseB));
-        float minScale = 0.30f / static_cast<float>(maxCh);
-        if (scale < minScale) {
-            scale = minScale;
-        }
-
-        // 250Hz 逐灯珠错相误差扩散，允许 0↔1 亚整数级平滑过渡（亮度设为 1 也能呼吸）
-        for (uint16_t i = 0; i < WS2812_COUNT; ++i) {
-            float fr = static_cast<float>(baseR) * scale + ditherErr[i][0];
-            float fg = static_cast<float>(baseG) * scale + ditherErr[i][1];
-            float fb = static_cast<float>(baseB) * scale + ditherErr[i][2];
-
-            int r = constrain(static_cast<int>(floorf(fr)), 0, 255);
-            int g = constrain(static_cast<int>(floorf(fg)), 0, 255);
-            int b = constrain(static_cast<int>(floorf(fb)), 0, 255);
-
-            ditherErr[i][0] = constrain(fr - static_cast<float>(r), 0.0f, 0.999f);
-            ditherErr[i][1] = constrain(fg - static_cast<float>(g), 0.0f, 0.999f);
-            ditherErr[i][2] = constrain(fb - static_cast<float>(b), 0.0f, 0.999f);
-
-            strip.setPixelColor(i, strip.Color(static_cast<uint8_t>(r),
-                                               static_cast<uint8_t>(g),
-                                               static_cast<uint8_t>(b)));
-        }
+        hasShownColor = true;
+        lastShownColor = nextColor;
+        fillAllLeds(nextColor);
         strip.show();
     }
 }
@@ -117,12 +76,13 @@ void begin() {
     btnStable = initHigh;
     btnLastChangeMs = millis();
 
-    // WS2812 初始化：保持硬件亮度满量程 255，由 250Hz 错相时间抖动精确控亮
-    resetDither();
+    // WS2812 初始化：保持硬件亮度满量程 255，直接按浮点 RGB 缩放避免二次量化
     strip.begin();
     strip.setBrightness(255);
     strip.clear();
     strip.show();
+    hasShownColor = true;
+    lastShownColor = 0;
 }
 
 void updateBacklight(const AppConfig& cfg) {
@@ -216,13 +176,13 @@ void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, flo
         }
     }
 
-    // 余弦呼吸波 + Gamma 2.2 感知校正 + 100Hz 时间抖动，低亮度依然丝滑无台阶
+    // 余弦呼吸波 + Gamma 2.0 感知校正，零帧间抖动（无拍频闪烁）
     float phase = static_cast<float>(now % periodMs) / static_cast<float>(periodMs);
     float wave = 0.5f - 0.5f * cosf(phase * 2.0f * PI);
-    float gammaWave = powf(wave, 2.2f);
-    float breath = 0.06f + 0.94f * gammaWave;
+    float gammaWave = wave * wave;
+    float breath = 0.08f + 0.92f * gammaWave;
     float scale = (maxBri / 255.0f) * breath;
-    showScaledDithered(baseR, baseG, baseB, scale);
+    showScaledStatic(baseR, baseG, baseB, scale);
 }
 
 ButtonEvent pollButton() {
