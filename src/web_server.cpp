@@ -371,8 +371,11 @@ void handleSaveConfig() {
     }
 
     if (webPassChanged && otaStarted) {
-        String pass = getAuthPass();
-        ArduinoOTA.setPassword(pass.c_str());
+        // ArduinoOTA 内部仅在首次初始化且密码为空时接受 setPassword()，
+        // 立即停止旧 OTA 服务并触发重启以应用新密码
+        ArduinoOTA.end();
+        otaStarted = false;
+        wifiReconnectRequested = true;
     }
     if (wifiChanged) {
         wifiReconnectRequested = true;
