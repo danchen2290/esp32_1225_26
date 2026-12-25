@@ -106,8 +106,8 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
       </div>
       <label class="chk"><input id="clearWifiPass" name="clearWifiPass" type="checkbox"> 开放网络（清除已保存的 Wi-Fi 密码）</label>
       <div>
-        <label>控制台 / OTA 登录密码（用户 admin，留空则不修改）</label>
-        <input id="webPass" name="webPass" type="password" placeholder="留空保持当前密码">
+        <label>控制台 / OTA 登录密码（用户 admin，最长 31 字节，留空则不修改）</label>
+        <input id="webPass" name="webPass" type="password" maxlength="31" placeholder="留空保持当前密码">
       </div>
       <div class="grid">
         <div><label>汇率刷新间隔（秒）</label><input id="fxIntervalSec" name="fxIntervalSec" type="number" min="60" max="3600"></div>
@@ -214,7 +214,11 @@ async function saveCfg(e){
     ws2812Brightness: Number(document.getElementById('ws2812Brightness').value)
   };
   const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  document.getElementById('msg').textContent = r.ok ? '配置已保存！如修改了 Wi-Fi 将自动重连。' : '保存失败';
+  let errTxt = '保存失败';
+  if (!r.ok) {
+    try { const j = await r.json(); if (j && j.error) errTxt = '保存失败：' + j.error; } catch (_) {}
+  }
+  document.getElementById('msg').textContent = r.ok ? '配置已保存！如修改了 Wi-Fi 或密码将自动重启生效。' : errTxt;
   document.getElementById('wifiPass').value = '';
   document.getElementById('webPass').value = '';
   document.getElementById('clearWifiPass').checked = false;
@@ -301,6 +305,12 @@ void handleSaveConfig() {
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain"))) {
         server.send(400, "text/plain", "Invalid JSON");
+        return;
+    }
+
+    const char* newWebPwdPrecheck = doc["webPass"] | "";
+    if (strlen(newWebPwdPrecheck) >= sizeof(AppConfig::webPass)) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"密码最长 31 字节\"}");
         return;
     }
 
