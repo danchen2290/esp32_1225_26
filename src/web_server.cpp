@@ -685,6 +685,19 @@ void handleSaveConfig() {
         return;
     }
 
+    float curCold = 10.0f, curHot = 28.0f;
+    if (gState.lock()) {
+        curCold = gState.config.tempColdC;
+        curHot = gState.config.tempHotC;
+        gState.unlock();
+    }
+    float nextCold = constrain(doc["tempColdC"] | curCold, -20.0f, 35.0f);
+    float nextHot  = constrain(doc["tempHotC"] | curHot, 0.0f, 50.0f);
+    if (nextHot <= nextCold) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"高温红灯阈值必须高于低温蓝灯阈值\"}");
+        return;
+    }
+
     bool wifiChanged = false;
     bool webPassChanged = false;
     if (gState.lock()) {
@@ -730,11 +743,8 @@ void handleSaveConfig() {
         if (doc["ledColor"].is<const char*>()) {
             cfg.ledColor = parseHexColor(doc["ledColor"].as<const char*>(), cfg.ledColor);
         }
-        cfg.tempColdC          = constrain(doc["tempColdC"] | cfg.tempColdC, -20.0f, 35.0f);
-        cfg.tempHotC           = constrain(doc["tempHotC"] | cfg.tempHotC, 0.0f, 50.0f);
-        if (cfg.tempHotC <= cfg.tempColdC + 1.0f) {
-            cfg.tempHotC = cfg.tempColdC + 5.0f;
-        }
+        cfg.tempColdC          = nextCold;
+        cfg.tempHotC           = nextHot;
 
         // 重新评估提醒状态
         if (gState.fx.valid && cfg.alertEnabled) {

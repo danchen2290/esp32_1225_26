@@ -69,8 +69,8 @@ bool loadConfig(AppConfig& cfg) {
     cfg.ledColor           = static_cast<uint32_t>(doc["ledColor"] | 0x00B4FFU) & 0xFFFFFFU;
     cfg.tempColdC          = constrain(doc["tempColdC"] | 10.0f, -20.0f, 35.0f);
     cfg.tempHotC           = constrain(doc["tempHotC"] | 28.0f, 0.0f, 50.0f);
-    if (cfg.tempHotC <= cfg.tempColdC + 1.0f) {
-        cfg.tempHotC = cfg.tempColdC + 5.0f;
+    if (cfg.tempHotC <= cfg.tempColdC) {
+        cfg.tempHotC = cfg.tempColdC + 1.0f;
     }
     return true;
 }
