@@ -73,6 +73,13 @@ namespace {
             return;
         }
 
+        // 限制主通道每帧平均占空比 >= 0.30（>= 75Hz），在保留亮度 1 呼吸感的同时避免波谷低频闪烁
+        uint8_t maxCh = max(baseR, max(baseG, baseB));
+        float minScale = 0.30f / static_cast<float>(maxCh);
+        if (scale < minScale) {
+            scale = minScale;
+        }
+
         // 250Hz 逐灯珠错相误差扩散，允许 0↔1 亚整数级平滑过渡（亮度设为 1 也能呼吸）
         for (uint16_t i = 0; i < WS2812_COUNT; ++i) {
             float fr = static_cast<float>(baseR) * scale + ditherErr[i][0];
@@ -147,9 +154,9 @@ void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, flo
     }
 
     float maxBri = static_cast<float>(cfg.ws2812Brightness);
-    // 夜间自动再压低一半 WS2812 亮度
-    if (cfg.autoDimEnabled && cachedIsNight) {
-        maxBri *= 0.5f;
+    // 夜间自动再压低一半 WS2812 亮度（非 0 时至少保留 1.0，避免峰值低于最小有效呼吸区间）
+    if (cfg.autoDimEnabled && cachedIsNight && maxBri > 0.0f) {
+        maxBri = max(maxBri * 0.5f, 1.0f);
     }
 
     uint8_t customR = (cfg.ledColor >> 16) & 0xFF;
