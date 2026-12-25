@@ -2,6 +2,7 @@
 #include "app_state.h"
 #include "rtc_manager.h"
 #include "hardware_ctrl.h"
+#include "storage.h"
 #include <TFT_eSPI.h>
 #include <lvgl.h>
 #include <esp_heap_caps.h>
@@ -87,6 +88,10 @@ lv_obj_t* lblApBanner2 = nullptr;
 // Page lock badge (shown when user double-clicks micro-switch to hold current page)
 lv_obj_t* lblLockBadge1 = nullptr;
 lv_obj_t* lblLockBadge2 = nullptr;
+
+// Brief LED toggle toast on top layer (shown on micro-switch long press)
+lv_obj_t* lblLedToast = nullptr;
+uint32_t ledToastUntilMs = 0;
 
 constexpr uint16_t ICON_SIZE = 44;
 
@@ -315,7 +320,7 @@ void buildScreens() {
 
     lblFxSubLeft = lv_label_create(scrFx);
     lv_obj_set_style_text_font(lblFxSubLeft, &font_zh_12, 0);
-    lv_label_set_text(lblFxSubLeft, "目标 ≤4.10");
+    lv_label_set_text(lblFxSubLeft, "目标 <=4.10");
     lv_obj_set_pos(lblFxSubLeft, 6, 51);
 
     lblFxSubRight = lv_label_create(scrFx);
@@ -490,12 +495,14 @@ void refreshWidgetsFromState() {
     }
 
     if (cfg.alertEnabled) {
-        snprintf(buf, sizeof(buf), "目标%s%.2f%s",
-                 cfg.alertWhenBelow ? "≤" : "≥",
+        snprintf(buf, sizeof(buf), "目标 %s%.2f%s",
+                 cfg.alertWhenBelow ? "<=" : ">=",
                  cfg.alertTargetRate,
-                 alertAct ? "★" : "");
+                 alertAct ? " !" : "");
+        lv_obj_set_style_text_color(lblFxSubLeft, alertAct ? th.alert : th.muted, 0);
     } else {
         snprintf(buf, sizeof(buf), "现买 %.4f", fx.valid ? fx.spotBuy : 0.0f);
+        lv_obj_set_style_text_color(lblFxSubLeft, th.muted, 0);
     }
     lv_label_set_text(lblFxSubLeft, buf);
 
@@ -573,9 +580,13 @@ void updateClockAndTheme() {
 
     AppConfig cfg;
     bool alertAct = false;
+    bool wxValid = false;
+    float tempCur = 0.0f;
     if (gState.lock(pdMS_TO_TICKS(20))) {
         cfg = gState.config;
         alertAct = gState.alertActive;
+        wxValid = gState.weather.valid;
+        tempCur = gState.weather.tempCurrent;
         gState.unlock();
     }
 
@@ -594,7 +605,7 @@ void updateClockAndTheme() {
     }
 
     HardwareCtrl::updateBacklight(cfg);
-    HardwareCtrl::updateWs2812(cfg, alertAct);
+    HardwareCtrl::updateWs2812(cfg, alertAct, wxValid, tempCur);
 }
 
 } // namespace
@@ -625,6 +636,21 @@ void begin() {
     lv_disp_drv_register(&dispDrv);
 
     buildScreens();
+
+    // 顶层灯效开关提示条（微动长按时短暂显示 1.5 秒）
+    lblLedToast = lv_label_create(lv_layer_top());
+    lv_obj_set_style_text_font(lblLedToast, &font_zh_12, 0);
+    lv_obj_set_style_text_color(lblLedToast, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_color(lblLedToast, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(lblLedToast, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(lblLedToast, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_border_width(lblLedToast, 1, 0);
+    lv_obj_set_style_radius(lblLedToast, 4, 0);
+    lv_obj_set_style_pad_hor(lblLedToast, 8, 0);
+    lv_obj_set_style_pad_ver(lblLedToast, 3, 0);
+    lv_obj_align(lblLedToast, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(lblLedToast, LV_OBJ_FLAG_HIDDEN);
+
     applyTheme(true);
     refreshWidgetsFromState();
     lv_scr_load(scrFx);
@@ -659,18 +685,27 @@ void tick() {
         lastClockMs = now;
         updateClockAndTheme();
     } else {
-        // WS2812 呼吸灯需要更细腻的帧率
+        // WS2812 呼吸/闪烁需要更细腻的帧率
         AppConfig cfg;
         bool alertAct = false;
+        bool wxValid = false;
+        float tempCur = 0.0f;
         if (gState.lock(pdMS_TO_TICKS(5))) {
             cfg = gState.config;
             alertAct = gState.alertActive;
+            wxValid = gState.weather.valid;
+            tempCur = gState.weather.tempCurrent;
             gState.unlock();
         }
-        HardwareCtrl::updateWs2812(cfg, alertAct);
+        HardwareCtrl::updateWs2812(cfg, alertAct, wxValid, tempCur);
     }
 
-    // 微动开关手动控屏：单击切屏（锁定态下单击解除保持并恢复轮播）；双击保持当前屏
+    if (lblLedToast && ledToastUntilMs > 0 && now >= ledToastUntilMs) {
+        ledToastUntilMs = 0;
+        lv_obj_add_flag(lblLedToast, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // 微动开关手动控屏：单击切屏（锁定态下单击解除保持并恢复轮播）；双击保持当前屏；长按开关灯效
     HardwareCtrl::ButtonEvent btnEv = HardwareCtrl::pollButton();
     if (btnEv == HardwareCtrl::ButtonEvent::SingleClick) {
         if (pageLocked) {
@@ -686,6 +721,30 @@ void tick() {
         pageLocked = true;
         updateLockBadges();
         Serial.println("[UI] Button double-click: locked current page");
+    } else if (btnEv == HardwareCtrl::ButtonEvent::LongPress) {
+        bool newLedEnabled = true;
+        AppConfig cfgCopy;
+        bool alertAct = false;
+        bool wxValid = false;
+        float tempCur = 0.0f;
+        if (gState.lock(pdMS_TO_TICKS(50))) {
+            gState.config.ledEnabled = !gState.config.ledEnabled;
+            newLedEnabled = gState.config.ledEnabled;
+            gState.configVersion++;
+            cfgCopy = gState.config;
+            alertAct = gState.alertActive;
+            wxValid = gState.weather.valid;
+            tempCur = gState.weather.tempCurrent;
+            gState.unlock();
+        }
+        Storage::saveConfig(cfgCopy);
+        HardwareCtrl::updateWs2812(cfgCopy, alertAct, wxValid, tempCur);
+        if (lblLedToast) {
+            lv_label_set_text(lblLedToast, newLedEnabled ? "灯效 开" : "灯效 关");
+            lv_obj_clear_flag(lblLedToast, LV_OBJ_FLAG_HIDDEN);
+            ledToastUntilMs = now + 1500;
+        }
+        Serial.printf("[UI] Button long-press: LED %s\n", newLedEnabled ? "ON" : "OFF");
     }
 
     // 自动轮播滑屏动效（未锁定时生效）

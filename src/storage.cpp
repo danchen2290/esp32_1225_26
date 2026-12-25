@@ -64,6 +64,14 @@ bool loadConfig(AppConfig& cfg) {
     cfg.alertTargetRate    = doc["alertTargetRate"] | 4.10f;
     cfg.alertWhenBelow     = doc["alertWhenBelow"] | true;
     cfg.ws2812Brightness   = constrain(doc["ws2812Brightness"] | 12, 0, 255);
+    cfg.ledEnabled         = doc["ledEnabled"] | true;
+    cfg.ledMode            = static_cast<LedMode>(constrain(doc["ledMode"] | 0, 0, 2));
+    cfg.ledColor           = static_cast<uint32_t>(doc["ledColor"] | 0x00B4FFU) & 0xFFFFFFU;
+    cfg.tempColdC          = constrain(doc["tempColdC"] | 10.0f, -20.0f, 35.0f);
+    cfg.tempHotC           = constrain(doc["tempHotC"] | 28.0f, 0.0f, 50.0f);
+    if (cfg.tempHotC <= cfg.tempColdC + 1.0f) {
+        cfg.tempHotC = cfg.tempColdC + 5.0f;
+    }
     return true;
 }
 
@@ -85,6 +93,11 @@ bool saveConfig(const AppConfig& cfg) {
     doc["alertTargetRate"]    = cfg.alertTargetRate;
     doc["alertWhenBelow"]     = cfg.alertWhenBelow;
     doc["ws2812Brightness"]   = cfg.ws2812Brightness;
+    doc["ledEnabled"]         = cfg.ledEnabled;
+    doc["ledMode"]            = static_cast<uint8_t>(cfg.ledMode);
+    doc["ledColor"]           = cfg.ledColor;
+    doc["tempColdC"]          = cfg.tempColdC;
+    doc["tempHotC"]           = cfg.tempHotC;
 
     File f = LittleFS.open(CONFIG_PATH, FILE_WRITE);
     if (!f) return false;
