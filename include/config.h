@@ -15,10 +15,13 @@ constexpr uint8_t PIN_TFT_BLK = 13;
 constexpr uint8_t PIN_I2C_SDA = 4;
 constexpr uint8_t PIN_I2C_SCL = 5;
 
-// WS2812 汇率提醒灯珠（ESP32-S3-DevKitC-1 板载 RGB LED 通常为 GPIO 48；
-// 如外接独立 WS2812 灯珠可改为任意空闲引脚如 GPIO 15）
-constexpr uint8_t PIN_WS2812 = 48;
-constexpr uint16_t WS2812_COUNT = 1;
+// WS2812 汇率提醒灯珠（外接串联 2 颗 WS2812，数据线接 GPIO 15）
+constexpr uint8_t PIN_WS2812 = 15;
+constexpr uint16_t WS2812_COUNT = 2;
+
+// 手动切屏微动开关（一端接 GPIO 6，另一端接 GND，启用内部上拉）
+// 单击：切屏；双击：锁定当前屏；锁定状态下再次单击：恢复自动轮播
+constexpr uint8_t PIN_BTN_SWITCH = 6;
 
 // ============================================================================
 // 屏幕参数
