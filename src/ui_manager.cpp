@@ -579,14 +579,8 @@ void updateClockAndTheme() {
     lv_label_set_text(lblWxTime, fullTime);
 
     AppConfig cfg;
-    bool alertAct = false;
-    bool wxValid = false;
-    float tempCur = 0.0f;
     if (gState.lock(pdMS_TO_TICKS(20))) {
         cfg = gState.config;
-        alertAct = gState.alertActive;
-        wxValid = gState.weather.valid;
-        tempCur = gState.weather.tempCurrent;
         gState.unlock();
     }
 
@@ -605,7 +599,6 @@ void updateClockAndTheme() {
     }
 
     HardwareCtrl::updateBacklight(cfg);
-    HardwareCtrl::updateWs2812(cfg, alertAct, wxValid, tempCur);
 }
 
 } // namespace
@@ -680,24 +673,10 @@ void tick() {
         refreshWidgetsFromState();
     }
 
-    // 每 500ms 更新一次时钟、主题与背光/WS2812
+    // 每 500ms 更新一次时钟、主题与背光（WS2812 由独立高帧率 led_task 驱动）
     if (now - lastClockMs >= 500) {
         lastClockMs = now;
         updateClockAndTheme();
-    } else {
-        // WS2812 呼吸/闪烁需要更细腻的帧率
-        AppConfig cfg;
-        bool alertAct = false;
-        bool wxValid = false;
-        float tempCur = 0.0f;
-        if (gState.lock(pdMS_TO_TICKS(5))) {
-            cfg = gState.config;
-            alertAct = gState.alertActive;
-            wxValid = gState.weather.valid;
-            tempCur = gState.weather.tempCurrent;
-            gState.unlock();
-        }
-        HardwareCtrl::updateWs2812(cfg, alertAct, wxValid, tempCur);
     }
 
     if (lblLedToast && ledToastUntilMs > 0 && now >= ledToastUntilMs) {
@@ -724,24 +703,15 @@ void tick() {
     } else if (btnEv == HardwareCtrl::ButtonEvent::LongPress) {
         bool toggled = false;
         bool newLedEnabled = true;
-        AppConfig cfgCopy;
-        bool alertAct = false;
-        bool wxValid = false;
-        float tempCur = 0.0f;
         if (gState.lock(pdMS_TO_TICKS(200))) {
             gState.config.ledEnabled = !gState.config.ledEnabled;
             newLedEnabled = gState.config.ledEnabled;
             Storage::saveConfig(gState.config);
             gState.configVersion++;
-            cfgCopy = gState.config;
-            alertAct = gState.alertActive;
-            wxValid = gState.weather.valid;
-            tempCur = gState.weather.tempCurrent;
             toggled = true;
             gState.unlock();
         }
         if (toggled) {
-            HardwareCtrl::updateWs2812(cfgCopy, alertAct, wxValid, tempCur);
             if (lblLedToast) {
                 lv_label_set_text(lblLedToast, newLedEnabled ? "灯效 开" : "灯效 关");
                 lv_obj_clear_flag(lblLedToast, LV_OBJ_FLAG_HIDDEN);
