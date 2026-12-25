@@ -104,7 +104,8 @@ void updateBacklight(const AppConfig& cfg) {
 }
 
 void triggerLedTest(uint32_t durationMs) {
-    testUntilMs = millis() + durationMs;
+    uint32_t until = millis() + durationMs;
+    testUntilMs = (until == 0) ? 1 : until;
 }
 
 void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, float tempCurrent) {
@@ -126,11 +127,14 @@ void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, flo
     uint8_t customB = cfg.ledColor & 0xFF;
 
     uint32_t testUntil = testUntilMs;
-    if (testUntil != 0 && static_cast<int32_t>(testUntil - now) > 0) {
-        // 测试模式：用当前色盘自定义颜色点亮全部灯珠
-        float testBri = (maxBri > 0.0f) ? maxBri : 12.0f;
-        showScaledDithered(customR, customG, customB, testBri / 255.0f);
-        return;
+    if (testUntil != 0) {
+        if (static_cast<int32_t>(testUntil - now) > 0) {
+            // 测试模式：用当前色盘自定义颜色点亮全部灯珠
+            float testBri = (maxBri > 0.0f) ? maxBri : 12.0f;
+            showScaledDithered(customR, customG, customB, testBri / 255.0f);
+            return;
+        }
+        testUntilMs = 0;
     }
 
     if (!cfg.ledEnabled || maxBri <= 0.0f) {
