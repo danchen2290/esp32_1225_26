@@ -48,8 +48,13 @@ constexpr long JST_UTC_OFFSET_SEC = 9 * 3600;
 constexpr const char* NTP_SERVER_1 = "ntp.nict.jp";
 constexpr const char* NTP_SERVER_2 = "pool.ntp.org";
 
-// 配网热点默认名称
+// 配网热点默认名称与 WPA2 密码（避免明文热点传输 Wi-Fi 凭据）
 constexpr const char* AP_SSID = "ESP32-FX-Weather";
+constexpr const char* AP_PASS = "esp32desk";
+
+// Web 控制台与 OTA 默认认证凭据（可在 Web 控制台修改密码）
+constexpr const char* WEB_AUTH_USER = "admin";
+constexpr const char* WEB_AUTH_DEFAULT_PASS = "esp32desk";
 constexpr const char* OTA_HOSTNAME = "esp32-fx-weather";
 
 // 历史汇率最多保留点数 (每 10 分钟 1 点，144 点 = 24 小时，720 点 = 5 天)

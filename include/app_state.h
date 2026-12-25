@@ -15,6 +15,7 @@ enum ThemeMode : uint8_t {
 struct AppConfig {
     char wifiSsid[64]     = "";
     char wifiPass[64]     = "";
+    char webPass[32]      = "esp32desk";
     uint16_t fxIntervalSec      = 300;   // 默认每 5 分钟抓一次中行汇率
     uint16_t weatherIntervalSec = 900;   // 默认每 15 分钟抓一次东京天气
     uint16_t pageSwitchSec      = 8;     // 默认每 8 秒轮播切换一屏

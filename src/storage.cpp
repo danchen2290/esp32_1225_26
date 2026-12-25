@@ -47,6 +47,10 @@ bool loadConfig(AppConfig& cfg) {
 
     strlcpy(cfg.wifiSsid, doc["wifiSsid"] | "", sizeof(cfg.wifiSsid));
     strlcpy(cfg.wifiPass, doc["wifiPass"] | "", sizeof(cfg.wifiPass));
+    strlcpy(cfg.webPass,  doc["webPass"]  | WEB_AUTH_DEFAULT_PASS, sizeof(cfg.webPass));
+    if (strlen(cfg.webPass) == 0) {
+        strlcpy(cfg.webPass, WEB_AUTH_DEFAULT_PASS, sizeof(cfg.webPass));
+    }
     cfg.fxIntervalSec      = constrain(doc["fxIntervalSec"] | 300, 60, 3600);
     cfg.weatherIntervalSec = constrain(doc["weatherIntervalSec"] | 900, 300, 7200);
     cfg.pageSwitchSec      = constrain(doc["pageSwitchSec"] | 8, 3, 60);
@@ -67,6 +71,7 @@ bool saveConfig(const AppConfig& cfg) {
     JsonDocument doc;
     doc["wifiSsid"]           = cfg.wifiSsid;
     doc["wifiPass"]           = cfg.wifiPass;
+    doc["webPass"]            = cfg.webPass;
     doc["fxIntervalSec"]      = cfg.fxIntervalSec;
     doc["weatherIntervalSec"] = cfg.weatherIntervalSec;
     doc["pageSwitchSec"]      = cfg.pageSwitchSec;

@@ -1,5 +1,6 @@
 #include "data_fetcher.h"
 #include "rtc_manager.h"
+#include "root_cas.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -64,7 +65,7 @@ const char* wmoCodeToZh(int code) {
 
 bool fetchBocJpyRate(FxData& outFx) {
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(ROOT_CA_BOC_DIGICERT_G2);
     client.setTimeout(10);
 
     HTTPClient http;
@@ -176,7 +177,7 @@ bool fetchBocJpyRate(FxData& outFx) {
 
 bool fetchTokyoWeather(WeatherData& outWeather) {
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(ROOT_CA_OPEN_METEO_ISRG_X1);
     client.setTimeout(10);
 
     HTTPClient http;
