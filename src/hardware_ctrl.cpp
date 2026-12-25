@@ -40,13 +40,42 @@ namespace {
         ditherErrB = 0.0f;
     }
 
+    void showScaledStatic(uint8_t baseR, uint8_t baseG, uint8_t baseB, float scale) {
+        resetDither();
+        if (scale <= 0.0f || (baseR == 0 && baseG == 0 && baseB == 0)) {
+            strip.clear();
+            strip.show();
+            return;
+        }
+        int r = constrain(static_cast<int>(lroundf(static_cast<float>(baseR) * scale)), 0, 255);
+        int g = constrain(static_cast<int>(lroundf(static_cast<float>(baseG) * scale)), 0, 255);
+        int b = constrain(static_cast<int>(lroundf(static_cast<float>(baseB) * scale)), 0, 255);
+        // 极低亮度（如夜间设为 1）时至少保持主通道为 1，避免常亮模式全黑或闪烁
+        if (r == 0 && g == 0 && b == 0) {
+            if (baseR >= baseG && baseR >= baseB) r = 1;
+            else if (baseG >= baseR && baseG >= baseB) g = 1;
+            else b = 1;
+        }
+        fillAllLeds(strip.Color(static_cast<uint8_t>(r),
+                                static_cast<uint8_t>(g),
+                                static_cast<uint8_t>(b)));
+        strip.show();
+    }
+
     void showScaledDithered(uint8_t baseR, uint8_t baseG, uint8_t baseB, float scale) {
-        if (scale <= 0.0f) {
+        if (scale <= 0.0f || (baseR == 0 && baseG == 0 && baseB == 0)) {
             resetDither();
             strip.clear();
             strip.show();
             return;
         }
+        // 确保主通道至少 >= 1.0，避免在 0 与 1 之间抖动产生 50Hz 全黑帧闪烁
+        uint8_t maxCh = max(baseR, max(baseG, baseB));
+        float minScale = 1.0f / static_cast<float>(maxCh);
+        if (scale < minScale) {
+            scale = minScale;
+        }
+
         float fr = static_cast<float>(baseR) * scale + ditherErrR;
         float fg = static_cast<float>(baseG) * scale + ditherErrG;
         float fb = static_cast<float>(baseB) * scale + ditherErrB;
@@ -129,16 +158,16 @@ void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, flo
     uint32_t testUntil = testUntilMs;
     if (testUntil != 0) {
         if (static_cast<int32_t>(testUntil - now) > 0) {
-            // 测试模式：用当前色盘自定义颜色点亮全部灯珠
+            // 测试模式：用当前色盘自定义颜色稳定点亮全部灯珠
             float testBri = (maxBri > 0.0f) ? maxBri : 12.0f;
-            showScaledDithered(customR, customG, customB, testBri / 255.0f);
+            showScaledStatic(customR, customG, customB, testBri / 255.0f);
             return;
         }
         testUntilMs = 0;
     }
 
     if (!cfg.ledEnabled || maxBri <= 0.0f) {
-        showScaledDithered(0, 0, 0, 0.0f);
+        showScaledStatic(0, 0, 0, 0.0f);
         return;
     }
 
@@ -146,16 +175,16 @@ void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, flo
     if (cfg.alertEnabled && alertActive) {
         uint32_t phaseMs = now % 500;
         if (phaseMs < 220) {
-            showScaledDithered(0, 255, 96, maxBri / 255.0f);
+            showScaledStatic(0, 255, 96, maxBri / 255.0f);
         } else {
-            showScaledDithered(0, 0, 0, 0.0f);
+            showScaledStatic(0, 0, 0, 0.0f);
         }
         return;
     }
 
-    // 常态灯效模式：自定义常亮
+    // 常态灯效模式：自定义常亮（静态输出，避免低亮度时间抖动闪烁）
     if (cfg.ledMode == LED_MODE_CUSTOM_SOLID) {
-        showScaledDithered(customR, customG, customB, maxBri / 255.0f);
+        showScaledStatic(customR, customG, customB, maxBri / 255.0f);
         return;
     }
 
