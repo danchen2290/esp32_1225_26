@@ -113,6 +113,7 @@ void networkTask(void* /*param*/) {
 
     for (;;) {
         WebConsole::loop();
+        RtcManager::pollPendingSync();
 
         if (WebConsole::consumeWifiReconnectRequest()) {
             Serial.println("[WiFi] Config changed, rebooting to apply new Wi-Fi...");
