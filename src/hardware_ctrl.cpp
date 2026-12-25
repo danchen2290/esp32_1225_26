@@ -9,19 +9,29 @@ namespace {
     uint32_t testUntilMs = 0;
     uint32_t lastLedMs = 0;
 
-    // 微动开关消抖与单/双击状态机（INPUT_PULLUP，按下为 LOW）
-    constexpr uint32_t BTN_DEBOUNCE_MS = 25;
-    constexpr uint32_t BTN_DBLCLICK_MS = 350;
+    // 微动开关消抖与单击 / 双击 / 长按状态机（INPUT_PULLUP，按下为 LOW）
+    constexpr uint32_t BTN_DEBOUNCE_MS  = 25;
+    constexpr uint32_t BTN_DBLCLICK_MS  = 350;
+    constexpr uint32_t BTN_LONGPRESS_MS = 800;
     bool btnLastRaw = true;
     bool btnStable = true;
     uint32_t btnLastChangeMs = 0;
-    bool btnPendingSingle = false;
-    uint32_t btnFirstPressMs = 0;
+    uint8_t btnClickCount = 0;
+    uint32_t btnLastReleaseMs = 0;
+    uint32_t btnPressStartMs = 0;
+    bool btnLongPressFired = false;
 
     void fillAllLeds(uint32_t color) {
         for (uint16_t i = 0; i < WS2812_COUNT; ++i) {
             strip.setPixelColor(i, color);
         }
+    }
+
+    uint32_t rgbHexToStripColor(uint32_t rgbHex) {
+        uint8_t r = (rgbHex >> 16) & 0xFF;
+        uint8_t g = (rgbHex >> 8) & 0xFF;
+        uint8_t b = rgbHex & 0xFF;
+        return strip.Color(r, g, b);
     }
 }
 
@@ -66,38 +76,79 @@ void triggerLedTest(uint32_t durationMs) {
     testUntilMs = millis() + durationMs;
 }
 
-void updateWs2812(const AppConfig& cfg, bool alertActive) {
+void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, float tempCurrent) {
     uint32_t now = millis();
-    if (now - lastLedMs < 40) return;
+    if (now - lastLedMs < 35) return;
     lastLedMs = now;
 
     uint8_t maxBri = cfg.ws2812Brightness;
-    // 夜间自动再压低一半 WS2812 亮度
+    // 夜间自动再压低一半 WS2812 亮度（非 0 时至少保留 1）
     if (cfg.autoDimEnabled && RtcManager::isNightTime(cfg.nightStartHour, cfg.nightEndHour)) {
-        maxBri = maxBri / 2;
+        maxBri = (maxBri > 1) ? (maxBri / 2) : maxBri;
     }
 
     if (now < testUntilMs) {
-        // 测试模式：全部灯珠柔和青色
+        // 测试模式：用当前色盘自定义颜色点亮全部灯珠
         strip.setBrightness(maxBri > 0 ? maxBri : 12);
-        fillAllLeds(strip.Color(0, 180, 255));
+        fillAllLeds(rgbHexToStripColor(cfg.ledColor));
         strip.show();
         return;
     }
 
-    if (cfg.alertEnabled && alertActive && maxBri > 0) {
-        // 达到目标汇率：2 颗串联灯珠柔和绿色同步呼吸（2.4 秒周期）
-        float phase = (now % 2400) / 2400.0f;
-        float breath = 0.25f + 0.75f * (0.5f - 0.5f * cosf(phase * 2.0f * PI));
-        uint8_t bri = static_cast<uint8_t>(constrain(static_cast<int>(maxBri * breath), 1, 255));
-        strip.setBrightness(bri);
-        fillAllLeds(strip.Color(0, 255, 96));
-        strip.show();
-    } else {
+    if (!cfg.ledEnabled || maxBri == 0) {
         strip.setBrightness(0);
         strip.clear();
         strip.show();
+        return;
     }
+
+    // 最高优先级：汇率达到目标条件时醒目闪烁提示（绿色快闪，500ms 周期）
+    if (cfg.alertEnabled && alertActive) {
+        uint32_t phaseMs = now % 500;
+        if (phaseMs < 220) {
+            strip.setBrightness(maxBri);
+            fillAllLeds(strip.Color(0, 255, 96));
+        } else {
+            strip.setBrightness(0);
+            strip.clear();
+        }
+        strip.show();
+        return;
+    }
+
+    // 常态灯效模式
+    if (cfg.ledMode == LED_MODE_CUSTOM_SOLID) {
+        strip.setBrightness(maxBri);
+        fillAllLeds(rgbHexToStripColor(cfg.ledColor));
+        strip.show();
+        return;
+    }
+
+    uint32_t breathColor = rgbHexToStripColor(cfg.ledColor);
+    uint32_t periodMs = 3200;
+
+    if (cfg.ledMode == LED_MODE_TEMP_BREATH) {
+        if (weatherValid && tempCurrent < cfg.tempColdC) {
+            // 寒冷（默认 < 10°C）：蓝色呼吸
+            breathColor = strip.Color(0, 110, 255);
+            periodMs = 2800;
+        } else if (weatherValid && tempCurrent > cfg.tempHotC) {
+            // 炎热（默认 > 28°C）：红色呼吸
+            breathColor = strip.Color(255, 36, 20);
+            periodMs = 2600;
+        } else {
+            // 舒适温度或天气尚未抓取：使用色盘自定义颜色柔和呼吸
+            breathColor = rgbHexToStripColor(cfg.ledColor);
+            periodMs = 3600;
+        }
+    }
+
+    float phase = static_cast<float>(now % periodMs) / static_cast<float>(periodMs);
+    float breath = 0.15f + 0.85f * (0.5f - 0.5f * cosf(phase * 2.0f * PI));
+    uint8_t bri = static_cast<uint8_t>(constrain(static_cast<int>(maxBri * breath), 1, 255));
+    strip.setBrightness(bri);
+    fillAllLeds(breathColor);
+    strip.show();
 }
 
 ButtonEvent pollButton() {
@@ -113,17 +164,37 @@ ButtonEvent pollButton() {
         btnStable = rawHigh;
         if (!btnStable) {
             // 检测到按下沿
-            if (btnPendingSingle && (now - btnFirstPressMs) <= BTN_DBLCLICK_MS) {
-                btnPendingSingle = false;
-                return ButtonEvent::DoubleClick;
+            btnPressStartMs = now;
+            btnLongPressFired = false;
+            if (btnClickCount > 0 && (now - btnLastReleaseMs) <= BTN_DBLCLICK_MS) {
+                btnClickCount++;
+            } else {
+                btnClickCount = 1;
             }
-            btnPendingSingle = true;
-            btnFirstPressMs = now;
+        } else {
+            // 检测到松开沿：仅在未触发长按时才结算短按/双击
+            if (btnLongPressFired) {
+                btnLongPressFired = false;
+                btnClickCount = 0;
+            } else {
+                btnLastReleaseMs = now;
+                if (btnClickCount >= 2) {
+                    btnClickCount = 0;
+                    return ButtonEvent::DoubleClick;
+                }
+            }
         }
     }
 
-    if (btnPendingSingle && btnStable && (now - btnFirstPressMs) >= BTN_DBLCLICK_MS) {
-        btnPendingSingle = false;
+    // 持续按住 >= 800ms：触发长按切换灯效开关，并取消挂起的短按/双击
+    if (!btnStable && !btnLongPressFired && (now - btnPressStartMs) >= BTN_LONGPRESS_MS) {
+        btnLongPressFired = true;
+        btnClickCount = 0;
+        return ButtonEvent::LongPress;
+    }
+
+    if (btnClickCount == 1 && btnStable && (now - btnLastReleaseMs) >= BTN_DBLCLICK_MS) {
+        btnClickCount = 0;
         return ButtonEvent::SingleClick;
     }
 

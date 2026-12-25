@@ -12,6 +12,12 @@ enum ThemeMode : uint8_t {
     THEME_LIGHT = 2
 };
 
+enum LedMode : uint8_t {
+    LED_MODE_TEMP_BREATH   = 0, // 自动冷暖呼吸（低温蓝 / 高温红 / 舒适区自定义色）
+    LED_MODE_CUSTOM_BREATH = 1, // 自定义 RGB 颜色呼吸
+    LED_MODE_CUSTOM_SOLID  = 2  // 自定义 RGB 颜色常亮
+};
+
 struct AppConfig {
     char wifiSsid[64]     = "";
     char wifiPass[64]     = "";
@@ -29,6 +35,11 @@ struct AppConfig {
     float alertTargetRate       = 4.10f; // 目标汇率 (100 JPY = X CNY)
     bool alertWhenBelow         = true;  // true: <= 目标价提醒 (买日元更便宜)
     uint8_t ws2812Brightness    = 12;    // 默认压低亮度 (0~255)，避免无遮光罩刺眼
+    bool ledEnabled             = true;  // WS2812 灯效总开关（支持长按微动切换）
+    LedMode ledMode             = LED_MODE_TEMP_BREATH;
+    uint32_t ledColor           = 0x00B4FF; // 自定义 RGB 颜色 (0xRRGGBB)
+    float tempColdC             = 10.0f; // 低于此温度蓝色呼吸 (°C)
+    float tempHotC              = 28.0f; // 高于此温度红色呼吸 (°C)
 };
 
 struct RatePoint {
