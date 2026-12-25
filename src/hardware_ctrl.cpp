@@ -8,10 +8,8 @@ namespace {
     float currentBrightness = 180.0f;
     volatile uint32_t testUntilMs = 0;
 
-    // 100Hz 时间抖动（误差扩散）累积器，解决低亮度（如 12/255）下 8-bit 量化台阶感
-    float ditherErrR = 0.0f;
-    float ditherErrG = 0.0f;
-    float ditherErrB = 0.0f;
+    // 250Hz 逐灯珠错相时间抖动（误差扩散）累积器，支持亮度 1 也实现无频闪平滑呼吸
+    float ditherErr[WS2812_COUNT][3] = {};
 
     uint32_t lastNightCheckMs = 0;
     bool cachedIsNight = false;
@@ -35,9 +33,13 @@ namespace {
     }
 
     void resetDither() {
-        ditherErrR = 0.0f;
-        ditherErrG = 0.0f;
-        ditherErrB = 0.0f;
+        for (uint16_t i = 0; i < WS2812_COUNT; ++i) {
+            // 双灯珠错开半个周期（0.0 / 0.5），降低极低亮度下的总体光通量波动
+            float initPhase = static_cast<float>(i) / static_cast<float>(WS2812_COUNT);
+            ditherErr[i][0] = initPhase;
+            ditherErr[i][1] = initPhase;
+            ditherErr[i][2] = initPhase;
+        }
     }
 
     void showScaledStatic(uint8_t baseR, uint8_t baseG, uint8_t baseB, float scale) {
@@ -70,28 +72,25 @@ namespace {
             strip.show();
             return;
         }
-        // 确保主通道至少 >= 1.0，避免在 0 与 1 之间抖动产生 50Hz 全黑帧闪烁
-        uint8_t maxCh = max(baseR, max(baseG, baseB));
-        float minScale = 1.0f / static_cast<float>(maxCh);
-        if (scale < minScale) {
-            scale = minScale;
+
+        // 250Hz 逐灯珠错相误差扩散，允许 0↔1 亚整数级平滑过渡（亮度设为 1 也能呼吸）
+        for (uint16_t i = 0; i < WS2812_COUNT; ++i) {
+            float fr = static_cast<float>(baseR) * scale + ditherErr[i][0];
+            float fg = static_cast<float>(baseG) * scale + ditherErr[i][1];
+            float fb = static_cast<float>(baseB) * scale + ditherErr[i][2];
+
+            int r = constrain(static_cast<int>(floorf(fr)), 0, 255);
+            int g = constrain(static_cast<int>(floorf(fg)), 0, 255);
+            int b = constrain(static_cast<int>(floorf(fb)), 0, 255);
+
+            ditherErr[i][0] = constrain(fr - static_cast<float>(r), 0.0f, 0.999f);
+            ditherErr[i][1] = constrain(fg - static_cast<float>(g), 0.0f, 0.999f);
+            ditherErr[i][2] = constrain(fb - static_cast<float>(b), 0.0f, 0.999f);
+
+            strip.setPixelColor(i, strip.Color(static_cast<uint8_t>(r),
+                                               static_cast<uint8_t>(g),
+                                               static_cast<uint8_t>(b)));
         }
-
-        float fr = static_cast<float>(baseR) * scale + ditherErrR;
-        float fg = static_cast<float>(baseG) * scale + ditherErrG;
-        float fb = static_cast<float>(baseB) * scale + ditherErrB;
-
-        int r = constrain(static_cast<int>(floorf(fr)), 0, 255);
-        int g = constrain(static_cast<int>(floorf(fg)), 0, 255);
-        int b = constrain(static_cast<int>(floorf(fb)), 0, 255);
-
-        ditherErrR = constrain(fr - static_cast<float>(r), 0.0f, 0.999f);
-        ditherErrG = constrain(fg - static_cast<float>(g), 0.0f, 0.999f);
-        ditherErrB = constrain(fb - static_cast<float>(b), 0.0f, 0.999f);
-
-        fillAllLeds(strip.Color(static_cast<uint8_t>(r),
-                                static_cast<uint8_t>(g),
-                                static_cast<uint8_t>(b)));
         strip.show();
     }
 }
@@ -111,7 +110,8 @@ void begin() {
     btnStable = initHigh;
     btnLastChangeMs = millis();
 
-    // WS2812 初始化：保持硬件亮度满量程 255，由浮点缩放 + 时间抖动精确控亮
+    // WS2812 初始化：保持硬件亮度满量程 255，由 250Hz 错相时间抖动精确控亮
+    resetDither();
     strip.begin();
     strip.setBrightness(255);
     strip.clear();

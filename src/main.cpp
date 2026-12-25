@@ -221,7 +221,7 @@ void uiTask(void* /*param*/) {
 }
 
 // ============================================================================
-// Core 1 (独立高优先级 100Hz): WS2812 平滑呼吸/闪烁灯效，不受 LVGL 刷屏拖慢
+// Core 1 (独立高优先级 250Hz): WS2812 平滑呼吸/闪烁灯效，不受 LVGL 刷屏拖慢
 // ============================================================================
 void ledTask(void* /*param*/) {
     AppConfig cfg;
@@ -239,7 +239,7 @@ void ledTask(void* /*param*/) {
             gState.unlock();
         }
         HardwareCtrl::updateWs2812(cfg, alertAct, wxValid, tempCur);
-        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(4));
     }
 }
 
