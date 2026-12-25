@@ -50,11 +50,12 @@ namespace {
         int r = constrain(static_cast<int>(lroundf(static_cast<float>(baseR) * scale)), 0, 255);
         int g = constrain(static_cast<int>(lroundf(static_cast<float>(baseG) * scale)), 0, 255);
         int b = constrain(static_cast<int>(lroundf(static_cast<float>(baseB) * scale)), 0, 255);
-        // 极低亮度（如夜间设为 1）时至少保持主通道为 1，避免常亮模式全黑或闪烁
+        // 极低亮度（如夜间设为 1）时保留最大值通道为 1，避免常亮全黑或灰/白色偏红
         if (r == 0 && g == 0 && b == 0) {
-            if (baseR >= baseG && baseR >= baseB) r = 1;
-            else if (baseG >= baseR && baseG >= baseB) g = 1;
-            else b = 1;
+            uint8_t maxCh = max(baseR, max(baseG, baseB));
+            if (baseR == maxCh) r = 1;
+            if (baseG == maxCh) g = 1;
+            if (baseB == maxCh) b = 1;
         }
         fillAllLeds(strip.Color(static_cast<uint8_t>(r),
                                 static_cast<uint8_t>(g),
