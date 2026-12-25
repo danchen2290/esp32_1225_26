@@ -17,6 +17,7 @@ DNSServer dnsServer;
 bool inApMode = false;
 bool otaStarted = false;
 bool otaAuthorized = false;
+bool otaUploadSucceeded = false;
 volatile bool refreshRequested = false;
 volatile bool wifiReconnectRequested = false;
 
@@ -386,6 +387,7 @@ void handleSaveConfig() {
 void handleOtaUpload() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
+        otaUploadSucceeded = false;
         String pass = getAuthPass();
         otaAuthorized = server.authenticate(WEB_AUTH_USER, pass.c_str());
         if (!otaAuthorized) {
@@ -404,18 +406,31 @@ void handleOtaUpload() {
     } else if (upload.status == UPLOAD_FILE_END) {
         if (!otaAuthorized) return;
         if (Update.end(true)) {
+            otaUploadSucceeded = true;
             Serial.printf("[OTA] Upload success: %u bytes\n", upload.totalSize);
         } else {
             Update.printError(Serial);
         }
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        if (otaAuthorized) {
+            Update.abort();
+        }
+        otaAuthorized = false;
+        otaUploadSucceeded = false;
+        Serial.println("[OTA] Upload aborted");
     }
 }
 
 void handleOtaDone() {
-    if (!otaAuthorized && !requireAuth()) {
+    bool wasAuthorized = otaAuthorized;
+    bool uploadOk = otaUploadSucceeded;
+    otaAuthorized = false;
+    otaUploadSucceeded = false;
+
+    if (!requireAuth()) {
         return;
     }
-    bool ok = !Update.hasError();
+    bool ok = wasAuthorized && uploadOk && !Update.hasError();
     server.sendHeader("Connection", "close");
     server.send(ok ? 200 : 500, "text/html; charset=utf-8",
                 ok ? "<h3>固件升级成功，设备正在重启...</h3>" : "<h3>固件升级失败，请检查串口日志。</h3>");
