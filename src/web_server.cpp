@@ -15,8 +15,40 @@ namespace {
 WebServer server(80);
 DNSServer dnsServer;
 bool inApMode = false;
+bool otaStarted = false;
+bool otaAuthorized = false;
 volatile bool refreshRequested = false;
 volatile bool wifiReconnectRequested = false;
+
+String getAuthPass() {
+    char pass[32] = "";
+    if (gState.lock()) {
+        strlcpy(pass, gState.config.webPass, sizeof(pass));
+        gState.unlock();
+    }
+    if (strlen(pass) == 0) {
+        return String(WEB_AUTH_DEFAULT_PASS);
+    }
+    return String(pass);
+}
+
+bool requireAuth() {
+    String pass = getAuthPass();
+    if (!server.authenticate(WEB_AUTH_USER, pass.c_str())) {
+        server.requestAuthentication(BASIC_AUTH, "ESP32-FX-Weather", "Authentication Required");
+        return false;
+    }
+    return true;
+}
+
+void startArduinoOtaIfNeeded() {
+    if (otaStarted) return;
+    String pass = getAuthPass();
+    ArduinoOTA.setHostname(OTA_HOSTNAME);
+    ArduinoOTA.setPassword(pass.c_str());
+    ArduinoOTA.begin();
+    otaStarted = true;
+}
 
 const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="zh-CN">
@@ -67,10 +99,15 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 
   <div class="card">
     <form id="cfgForm" onsubmit="saveCfg(event)">
-      <strong>Wi-Fi 与刷新设置</strong>
+      <strong>Wi-Fi、安全与刷新设置</strong>
       <div class="grid">
         <div><label>Wi-Fi SSID</label><input id="wifiSsid" name="wifiSsid"></div>
         <div><label>Wi-Fi 密码（留空则不修改）</label><input id="wifiPass" name="wifiPass" type="password" placeholder="••••••"></div>
+      </div>
+      <label class="chk"><input id="clearWifiPass" name="clearWifiPass" type="checkbox"> 开放网络（清除已保存的 Wi-Fi 密码）</label>
+      <div>
+        <label>控制台 / OTA 登录密码（用户 admin，留空则不修改）</label>
+        <input id="webPass" name="webPass" type="password" placeholder="留空保持当前密码">
       </div>
       <div class="grid">
         <div><label>汇率刷新间隔（秒）</label><input id="fxIntervalSec" name="fxIntervalSec" type="number" min="60" max="3600"></div>
@@ -129,8 +166,9 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 </div>
 
 <script>
-async function loadStatus(){
+async function loadStatus(populateForm){
   const r = await fetch('/api/status');
+  if (!r.ok) return;
   const d = await r.json();
   document.getElementById('fx').textContent = d.fxValid ? (d.spotSell.toFixed(4) + ' CNY') : '等待抓取';
   document.getElementById('fxTime').textContent = '发布: ' + d.publishTime + ' | 历史点数: ' + d.historyCount + (d.alertActive ? ' | ★已触发提醒' : '');
@@ -141,14 +179,17 @@ async function loadStatus(){
   document.getElementById('ip').textContent = d.ipAddr;
   document.getElementById('mem').textContent = 'Heap ' + d.freeHeapKB + 'KB / PSRAM ' + d.freePsramKB + 'KB';
 
-  const c = d.config;
-  for (const k of ['wifiSsid','fxIntervalSec','weatherIntervalSec','pageSwitchSec','themeMode','dayBrightness','nightBrightness','nightStartHour','nightEndHour','alertTargetRate','ws2812Brightness']){
-    const el = document.getElementById(k);
-    if (el && document.activeElement !== el) el.value = c[k];
+  if (populateForm) {
+    const c = d.config;
+    for (const k of ['wifiSsid','fxIntervalSec','weatherIntervalSec','pageSwitchSec','themeMode','dayBrightness','nightBrightness','nightStartHour','nightEndHour','alertTargetRate','ws2812Brightness']){
+      const el = document.getElementById(k);
+      if (el) el.value = c[k];
+    }
+    document.getElementById('autoDimEnabled').checked = !!c.autoDimEnabled;
+    document.getElementById('alertEnabled').checked = !!c.alertEnabled;
+    document.getElementById('alertWhenBelow').value = c.alertWhenBelow ? '1' : '0';
+    document.getElementById('clearWifiPass').checked = false;
   }
-  document.getElementById('autoDimEnabled').checked = !!c.autoDimEnabled;
-  document.getElementById('alertEnabled').checked = !!c.alertEnabled;
-  document.getElementById('alertWhenBelow').value = c.alertWhenBelow ? '1' : '0';
 }
 
 async function saveCfg(e){
@@ -156,6 +197,8 @@ async function saveCfg(e){
   const body = {
     wifiSsid: document.getElementById('wifiSsid').value.trim(),
     wifiPass: document.getElementById('wifiPass').value,
+    clearWifiPass: document.getElementById('clearWifiPass').checked,
+    webPass: document.getElementById('webPass').value,
     fxIntervalSec: Number(document.getElementById('fxIntervalSec').value),
     weatherIntervalSec: Number(document.getElementById('weatherIntervalSec').value),
     pageSwitchSec: Number(document.getElementById('pageSwitchSec').value),
@@ -173,7 +216,9 @@ async function saveCfg(e){
   const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   document.getElementById('msg').textContent = r.ok ? '配置已保存！如修改了 Wi-Fi 将自动重连。' : '保存失败';
   document.getElementById('wifiPass').value = '';
-  setTimeout(loadStatus, 500);
+  document.getElementById('webPass').value = '';
+  document.getElementById('clearWifiPass').checked = false;
+  setTimeout(() => loadStatus(true), 500);
 }
 
 async function post(url, txt){
@@ -181,17 +226,19 @@ async function post(url, txt){
   document.getElementById('msg').textContent = r.ok ? txt : '操作失败';
 }
 
-loadStatus();
-setInterval(loadStatus, 10000);
+loadStatus(true);
+setInterval(() => loadStatus(false), 10000);
 </script>
 </body>
 </html>)HTML";
 
 void handleRoot() {
+    if (!requireAuth()) return;
     server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
 
 void handleStatus() {
+    if (!requireAuth()) return;
     JsonDocument doc;
     char jstBuf[24] = "--:--:--";
     struct tm t;
@@ -245,6 +292,7 @@ void handleStatus() {
 }
 
 void handleSaveConfig() {
+    if (!requireAuth()) return;
     if (!server.hasArg("plain")) {
         server.send(400, "text/plain", "Missing JSON body");
         return;
@@ -257,18 +305,30 @@ void handleSaveConfig() {
     }
 
     bool wifiChanged = false;
+    bool webPassChanged = false;
     if (gState.lock()) {
         AppConfig& cfg = gState.config;
-        const char* newSsid = doc["wifiSsid"] | "";
-        const char* newPass = doc["wifiPass"] | "";
+        const char* newSsid   = doc["wifiSsid"] | "";
+        const char* newPass   = doc["wifiPass"] | "";
+        bool clearWifiPass    = doc["clearWifiPass"] | false;
+        const char* newWebPwd = doc["webPass"] | "";
 
         if (strcmp(cfg.wifiSsid, newSsid) != 0) {
             strlcpy(cfg.wifiSsid, newSsid, sizeof(cfg.wifiSsid));
             wifiChanged = true;
         }
-        if (strlen(newPass) > 0 && strcmp(cfg.wifiPass, newPass) != 0) {
+        if (clearWifiPass) {
+            if (strlen(cfg.wifiPass) > 0) {
+                cfg.wifiPass[0] = '\0';
+                wifiChanged = true;
+            }
+        } else if (strlen(newPass) > 0 && strcmp(cfg.wifiPass, newPass) != 0) {
             strlcpy(cfg.wifiPass, newPass, sizeof(cfg.wifiPass));
             wifiChanged = true;
+        }
+        if (strlen(newWebPwd) > 0 && strcmp(cfg.webPass, newWebPwd) != 0) {
+            strlcpy(cfg.webPass, newWebPwd, sizeof(cfg.webPass));
+            webPassChanged = true;
         }
 
         cfg.fxIntervalSec      = constrain(doc["fxIntervalSec"] | cfg.fxIntervalSec, 60, 3600);
@@ -300,6 +360,10 @@ void handleSaveConfig() {
         gState.unlock();
     }
 
+    if (webPassChanged && otaStarted) {
+        String pass = getAuthPass();
+        ArduinoOTA.setPassword(pass.c_str());
+    }
     if (wifiChanged) {
         wifiReconnectRequested = true;
     }
@@ -309,15 +373,23 @@ void handleSaveConfig() {
 void handleOtaUpload() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
+        String pass = getAuthPass();
+        otaAuthorized = server.authenticate(WEB_AUTH_USER, pass.c_str());
+        if (!otaAuthorized) {
+            Serial.println("[OTA] Unauthorized upload rejected");
+            return;
+        }
         Serial.printf("[OTA] Web upload start: %s\n", upload.filename.c_str());
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
             Update.printError(Serial);
         }
     } else if (upload.status == UPLOAD_FILE_WRITE) {
+        if (!otaAuthorized) return;
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
             Update.printError(Serial);
         }
     } else if (upload.status == UPLOAD_FILE_END) {
+        if (!otaAuthorized) return;
         if (Update.end(true)) {
             Serial.printf("[OTA] Upload success: %u bytes\n", upload.totalSize);
         } else {
@@ -327,6 +399,9 @@ void handleOtaUpload() {
 }
 
 void handleOtaDone() {
+    if (!otaAuthorized && !requireAuth()) {
+        return;
+    }
     bool ok = !Update.hasError();
     server.sendHeader("Connection", "close");
     server.send(ok ? 200 : 500, "text/html; charset=utf-8",
@@ -351,14 +426,17 @@ void begin(bool apMode) {
     server.on("/api/status", HTTP_GET, handleStatus);
     server.on("/api/config", HTTP_POST, handleSaveConfig);
     server.on("/api/refresh", HTTP_POST, []() {
+        if (!requireAuth()) return;
         refreshRequested = true;
         server.send(200, "application/json", "{\"ok\":true}");
     });
     server.on("/api/test-led", HTTP_POST, []() {
+        if (!requireAuth()) return;
         HardwareCtrl::triggerLedTest(2500);
         server.send(200, "application/json", "{\"ok\":true}");
     });
     server.on("/api/clear-history", HTTP_POST, []() {
+        if (!requireAuth()) return;
         if (gState.lock()) {
             Storage::clearHistory(gState.history);
             gState.dataVersion++;
@@ -371,16 +449,27 @@ void begin(bool apMode) {
     server.begin();
 
     if (!apMode) {
-        ArduinoOTA.setHostname(OTA_HOSTNAME);
-        ArduinoOTA.begin();
+        startArduinoOtaIfNeeded();
     }
-    Serial.printf("[Web] Server started on %s\n", apMode ? WiFi.softAPIP().toString().c_str() : WiFi.localIP().toString().c_str());
+    Serial.printf("[Web] Server started on %s (user=%s)\n",
+                  apMode ? WiFi.softAPIP().toString().c_str() : WiFi.localIP().toString().c_str(),
+                  WEB_AUTH_USER);
+}
+
+void onStaConnected() {
+    if (inApMode) {
+        dnsServer.stop();
+        inApMode = false;
+    }
+    startArduinoOtaIfNeeded();
+    Serial.printf("[Web] Switched to STA mode on %s\n", WiFi.localIP().toString().c_str());
 }
 
 void loop() {
     if (inApMode) {
         dnsServer.processNextRequest();
-    } else {
+    }
+    if (otaStarted) {
         ArduinoOTA.handle();
     }
     server.handleClient();

@@ -13,12 +13,21 @@ SharedState gState;
 
 namespace {
 
+void beginSta(const char* ssid, const char* pass) {
+    WiFi.setAutoReconnect(true);
+    if (pass && strlen(pass) > 0) {
+        WiFi.begin(ssid, pass);
+    } else {
+        // 开放网络传入 nullptr，避免要求 WPA 认证
+        WiFi.begin(ssid, nullptr);
+    }
+}
+
 bool connectWifi(const char* ssid, const char* pass, uint32_t timeoutMs = 15000) {
     if (!ssid || strlen(ssid) == 0) return false;
     Serial.printf("[WiFi] Connecting to %s ...\n", ssid);
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(ssid, pass);
+    beginSta(ssid, pass);
 
     uint32_t start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
@@ -33,11 +42,17 @@ bool connectWifi(const char* ssid, const char* pass, uint32_t timeoutMs = 15000)
     return false;
 }
 
-void startApFallback() {
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID);
+void startApFallback(bool hasSavedWifi, const char* ssid, const char* pass) {
+    // 已有保存的 Wi-Fi 时使用 AP+STA 共存，便于路由器恢复后自动重连
+    WiFi.mode(hasSavedWifi ? WIFI_AP_STA : WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASS);
     IPAddress ip = WiFi.softAPIP();
-    Serial.printf("[WiFi] AP mode started: SSID=%s IP=%s\n", AP_SSID, ip.toString().c_str());
+    Serial.printf("[WiFi] WPA2 AP fallback started: SSID=%s IP=%s (STA retry=%d)\n",
+                  AP_SSID, ip.toString().c_str(), hasSavedWifi ? 1 : 0);
+
+    if (hasSavedWifi) {
+        beginSta(ssid, pass);
+    }
 
     if (gState.lock()) {
         gState.wifiConnected = false;
@@ -71,6 +86,8 @@ void networkTask(void* /*param*/) {
         gState.unlock();
     }
 
+    bool hasSavedWifi = (strlen(ssid) > 0);
+    bool inApFallback = false;
     bool connected = connectWifi(ssid, pass);
     if (connected) {
         if (gState.lock()) {
@@ -83,12 +100,15 @@ void networkTask(void* /*param*/) {
         RtcManager::syncFromNtp();
         WebConsole::begin(false);
     } else {
-        startApFallback();
+        inApFallback = true;
+        startApFallback(hasSavedWifi, ssid, pass);
     }
 
     uint32_t lastFxMs = 0;
     uint32_t lastWxMs = 0;
     uint32_t lastNtpMs = millis();
+    uint32_t lastStaRetryMs = millis();
+    uint32_t staBackoffMs = 20000;
     bool firstFetchDone = false;
 
     for (;;) {
@@ -100,7 +120,37 @@ void networkTask(void* /*param*/) {
             ESP.restart();
         }
 
-        if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED) {
+        // AP 回退模式下检测路由器是否恢复并自动切回 STA
+        if (inApFallback && hasSavedWifi) {
+            if (WiFi.status() == WL_CONNECTED) {
+                Serial.printf("[WiFi] Router recovered! IP: %s, disabling AP fallback\n",
+                              WiFi.localIP().toString().c_str());
+                WiFi.softAPdisconnect(true);
+                WiFi.mode(WIFI_STA);
+                inApFallback = false;
+
+                if (gState.lock()) {
+                    gState.wifiConnected = true;
+                    gState.apMode = false;
+                    strlcpy(gState.ipAddr, WiFi.localIP().toString().c_str(), sizeof(gState.ipAddr));
+                    gState.dataVersion++;
+                    gState.unlock();
+                }
+                WebConsole::onStaConnected();
+                RtcManager::syncFromNtp();
+                lastNtpMs = millis();
+                firstFetchDone = false;
+            } else if (millis() - lastStaRetryMs >= staBackoffMs) {
+                lastStaRetryMs = millis();
+                Serial.printf("[WiFi] Retrying STA connection to %s ...\n", ssid);
+                beginSta(ssid, pass);
+                if (staBackoffMs < 60000) {
+                    staBackoffMs = min<uint32_t>(staBackoffMs * 2, 60000);
+                }
+            }
+        }
+
+        if (!inApFallback && WiFi.status() == WL_CONNECTED) {
             uint32_t now = millis();
             uint16_t fxInterval = 300;
             uint16_t wxInterval = 900;

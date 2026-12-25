@@ -370,7 +370,7 @@ void buildScreens() {
     lv_obj_set_style_bg_opa(lblApBanner2, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(lblApBanner2, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_pad_hor(lblApBanner2, 4, 0);
-    lv_label_set_text(lblApBanner2, "热点: ESP32-FX-Weather");
+    lv_label_set_text(lblApBanner2, "热点密码: esp32desk");
     lv_obj_align(lblApBanner2, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_add_flag(lblApBanner2, LV_OBJ_FLAG_HIDDEN);
 }
@@ -535,6 +535,7 @@ namespace UiManager {
 void begin() {
     tft.init();
     tft.setRotation(SCREEN_ROTATION);
+    tft.setSwapBytes(true); // LVGL 小端 RGB565 -> ST7735S 高字节在前的 SPI DMA 顺序
     tft.initDMA();
     tft.fillScreen(TFT_BLACK);
 
