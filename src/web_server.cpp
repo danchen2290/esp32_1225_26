@@ -108,7 +108,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
       <label class="chk"><input id="clearWifiPass" name="clearWifiPass" type="checkbox"> 开放网络（清除已保存的 Wi-Fi 密码）</label>
       <div>
         <label>控制台 / OTA 登录密码（用户 admin，最长 31 字节，留空则不修改）</label>
-        <input id="webPass" name="webPass" type="password" maxlength="31" placeholder="留空保持当前密码">
+        <input id="webPass" name="webPass" type="password" placeholder="留空保持当前密码">
       </div>
       <div class="grid">
         <div><label>汇率刷新间隔（秒）</label><input id="fxIntervalSec" name="fxIntervalSec" type="number" min="60" max="3600"></div>
@@ -195,11 +195,16 @@ async function loadStatus(populateForm){
 
 async function saveCfg(e){
   e.preventDefault();
+  const webPassVal = document.getElementById('webPass').value;
+  if (new TextEncoder().encode(webPassVal).length > 31) {
+    document.getElementById('msg').textContent = '保存失败：控制台 / OTA 密码最长 31 字节';
+    return;
+  }
   const body = {
     wifiSsid: document.getElementById('wifiSsid').value.trim(),
     wifiPass: document.getElementById('wifiPass').value,
     clearWifiPass: document.getElementById('clearWifiPass').checked,
-    webPass: document.getElementById('webPass').value,
+    webPass: webPassVal,
     fxIntervalSec: Number(document.getElementById('fxIntervalSec').value),
     weatherIntervalSec: Number(document.getElementById('weatherIntervalSec').value),
     pageSwitchSec: Number(document.getElementById('pageSwitchSec').value),
