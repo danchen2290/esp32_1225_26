@@ -250,9 +250,36 @@ setInterval(() => loadStatus(false), 10000);
 </body>
 </html>)HTML";
 
+void sendCaptiveRedirect() {
+    String url = "http://" + WiFi.softAPIP().toString() + "/";
+    server.sendHeader("Location", url, true);
+    server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    server.sendHeader("Pragma", "no-cache");
+    server.sendHeader("Expires", "-1");
+    server.send(302, "text/plain", "");
+}
+
 void handleRoot() {
+    if (inApMode) {
+        String host = server.hostHeader();
+        String apIp = WiFi.softAPIP().toString();
+        if (host.length() > 0 && host != apIp && !host.startsWith(apIp + ":")) {
+            sendCaptiveRedirect();
+            return;
+        }
+    }
     if (!requireAuth()) return;
     server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
+}
+
+void handleNotFound() {
+    if (inApMode) {
+        // 对手机 Captive Portal 探测（/generate_204、/hotspot-detect.html 等）直接返回 302 跳转，
+        // 避免返回 401 导致 Android / iOS 不自动弹出配网页面
+        sendCaptiveRedirect();
+        return;
+    }
+    server.send(404, "text/plain", "Not Found");
 }
 
 void handleStatus() {
@@ -459,6 +486,7 @@ namespace WebConsole {
 void begin(bool apMode) {
     inApMode = apMode;
     if (apMode) {
+        dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
         dnsServer.start(53, "*", WiFi.softAPIP());
     }
 
@@ -485,7 +513,7 @@ void begin(bool apMode) {
         server.send(200, "application/json", "{\"ok\":true}");
     });
     server.on("/update", HTTP_POST, handleOtaDone, handleOtaUpload);
-    server.onNotFound(handleRoot);
+    server.onNotFound(handleNotFound);
     server.begin();
 
     if (!apMode) {
