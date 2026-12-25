@@ -210,13 +210,36 @@ void networkTask(void* /*param*/) {
 }
 
 // ============================================================================
-// Core 1: LVGL 渲染、滑屏动效、PWM 背光与 WS2812
+// Core 1: LVGL 渲染、滑屏动效与 PWM 背光
 // ============================================================================
 void uiTask(void* /*param*/) {
     UiManager::begin();
     for (;;) {
         UiManager::tick();
         vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+// ============================================================================
+// Core 1 (独立高优先级 100Hz): WS2812 平滑呼吸/闪烁灯效，不受 LVGL 刷屏拖慢
+// ============================================================================
+void ledTask(void* /*param*/) {
+    AppConfig cfg;
+    bool alertAct = false;
+    bool wxValid = false;
+    float tempCur = 0.0f;
+    TickType_t lastWake = xTaskGetTickCount();
+
+    for (;;) {
+        if (gState.lock(pdMS_TO_TICKS(2))) {
+            cfg = gState.config;
+            alertAct = gState.alertActive;
+            wxValid = gState.weather.valid;
+            tempCur = gState.weather.tempCurrent;
+            gState.unlock();
+        }
+        HardwareCtrl::updateWs2812(cfg, alertAct, wxValid, tempCur);
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
     }
 }
 
@@ -237,6 +260,9 @@ void setup() {
         gState.rtcAvailable = RtcManager::begin();
         gState.unlock();
     }
+
+    // Core 1: 独立 WS2812 100Hz 灯效任务（优先于 LVGL，确保呼吸完全丝滑）
+    xTaskCreatePinnedToCore(ledTask, "led_task", 3072, nullptr, 3, nullptr, 1);
 
     // Core 1: UI 任务 (高帧率 LVGL)
     xTaskCreatePinnedToCore(uiTask, "ui_task", 12288, nullptr, 2, nullptr, 1);

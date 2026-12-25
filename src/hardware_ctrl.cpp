@@ -6,8 +6,15 @@
 namespace {
     Adafruit_NeoPixel strip(WS2812_COUNT, PIN_WS2812, NEO_GRB + NEO_KHZ800);
     float currentBrightness = 180.0f;
-    uint32_t testUntilMs = 0;
-    uint32_t lastLedMs = 0;
+    volatile uint32_t testUntilMs = 0;
+
+    // 100Hz 时间抖动（误差扩散）累积器，解决低亮度（如 12/255）下 8-bit 量化台阶感
+    float ditherErrR = 0.0f;
+    float ditherErrG = 0.0f;
+    float ditherErrB = 0.0f;
+
+    uint32_t lastNightCheckMs = 0;
+    bool cachedIsNight = false;
 
     // 微动开关消抖与单击 / 双击 / 长按状态机（INPUT_PULLUP，按下为 LOW）
     constexpr uint32_t BTN_DEBOUNCE_MS  = 25;
@@ -27,11 +34,35 @@ namespace {
         }
     }
 
-    uint32_t rgbHexToStripColor(uint32_t rgbHex) {
-        uint8_t r = (rgbHex >> 16) & 0xFF;
-        uint8_t g = (rgbHex >> 8) & 0xFF;
-        uint8_t b = rgbHex & 0xFF;
-        return strip.Color(r, g, b);
+    void resetDither() {
+        ditherErrR = 0.0f;
+        ditherErrG = 0.0f;
+        ditherErrB = 0.0f;
+    }
+
+    void showScaledDithered(uint8_t baseR, uint8_t baseG, uint8_t baseB, float scale) {
+        if (scale <= 0.0f) {
+            resetDither();
+            strip.clear();
+            strip.show();
+            return;
+        }
+        float fr = static_cast<float>(baseR) * scale + ditherErrR;
+        float fg = static_cast<float>(baseG) * scale + ditherErrG;
+        float fb = static_cast<float>(baseB) * scale + ditherErrB;
+
+        int r = constrain(static_cast<int>(floorf(fr)), 0, 255);
+        int g = constrain(static_cast<int>(floorf(fg)), 0, 255);
+        int b = constrain(static_cast<int>(floorf(fb)), 0, 255);
+
+        ditherErrR = constrain(fr - static_cast<float>(r), 0.0f, 0.999f);
+        ditherErrG = constrain(fg - static_cast<float>(g), 0.0f, 0.999f);
+        ditherErrB = constrain(fb - static_cast<float>(b), 0.0f, 0.999f);
+
+        fillAllLeds(strip.Color(static_cast<uint8_t>(r),
+                                static_cast<uint8_t>(g),
+                                static_cast<uint8_t>(b)));
+        strip.show();
     }
 }
 
@@ -50,9 +81,9 @@ void begin() {
     btnStable = initHigh;
     btnLastChangeMs = millis();
 
-    // WS2812 初始化，默认关闭
+    // WS2812 初始化：保持硬件亮度满量程 255，由浮点缩放 + 时间抖动精确控亮
     strip.begin();
-    strip.setBrightness(12);
+    strip.setBrightness(255);
     strip.clear();
     strip.show();
 }
@@ -78,27 +109,32 @@ void triggerLedTest(uint32_t durationMs) {
 
 void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, float tempCurrent) {
     uint32_t now = millis();
-    if (now - lastLedMs < 35) return;
-    lastLedMs = now;
 
-    uint8_t maxBri = cfg.ws2812Brightness;
-    // 夜间自动再压低一半 WS2812 亮度（非 0 时至少保留 1）
-    if (cfg.autoDimEnabled && RtcManager::isNightTime(cfg.nightStartHour, cfg.nightEndHour)) {
-        maxBri = (maxBri > 1) ? (maxBri / 2) : maxBri;
+    if (now - lastNightCheckMs >= 1000 || lastNightCheckMs == 0) {
+        lastNightCheckMs = now;
+        cachedIsNight = RtcManager::isNightTime(cfg.nightStartHour, cfg.nightEndHour);
     }
 
-    if (now < testUntilMs) {
+    float maxBri = static_cast<float>(cfg.ws2812Brightness);
+    // 夜间自动再压低一半 WS2812 亮度
+    if (cfg.autoDimEnabled && cachedIsNight) {
+        maxBri *= 0.5f;
+    }
+
+    uint8_t customR = (cfg.ledColor >> 16) & 0xFF;
+    uint8_t customG = (cfg.ledColor >> 8) & 0xFF;
+    uint8_t customB = cfg.ledColor & 0xFF;
+
+    uint32_t testUntil = testUntilMs;
+    if (testUntil != 0 && static_cast<int32_t>(testUntil - now) > 0) {
         // 测试模式：用当前色盘自定义颜色点亮全部灯珠
-        strip.setBrightness(maxBri > 0 ? maxBri : 12);
-        fillAllLeds(rgbHexToStripColor(cfg.ledColor));
-        strip.show();
+        float testBri = (maxBri > 0.0f) ? maxBri : 12.0f;
+        showScaledDithered(customR, customG, customB, testBri / 255.0f);
         return;
     }
 
-    if (!cfg.ledEnabled || maxBri == 0) {
-        strip.setBrightness(0);
-        strip.clear();
-        strip.show();
+    if (!cfg.ledEnabled || maxBri <= 0.0f) {
+        showScaledDithered(0, 0, 0, 0.0f);
         return;
     }
 
@@ -106,49 +142,46 @@ void updateWs2812(const AppConfig& cfg, bool alertActive, bool weatherValid, flo
     if (cfg.alertEnabled && alertActive) {
         uint32_t phaseMs = now % 500;
         if (phaseMs < 220) {
-            strip.setBrightness(maxBri);
-            fillAllLeds(strip.Color(0, 255, 96));
+            showScaledDithered(0, 255, 96, maxBri / 255.0f);
         } else {
-            strip.setBrightness(0);
-            strip.clear();
+            showScaledDithered(0, 0, 0, 0.0f);
         }
-        strip.show();
         return;
     }
 
-    // 常态灯效模式
+    // 常态灯效模式：自定义常亮
     if (cfg.ledMode == LED_MODE_CUSTOM_SOLID) {
-        strip.setBrightness(maxBri);
-        fillAllLeds(rgbHexToStripColor(cfg.ledColor));
-        strip.show();
+        showScaledDithered(customR, customG, customB, maxBri / 255.0f);
         return;
     }
 
-    uint32_t breathColor = rgbHexToStripColor(cfg.ledColor);
-    uint32_t periodMs = 3200;
+    uint8_t baseR = customR;
+    uint8_t baseG = customG;
+    uint8_t baseB = customB;
+    uint32_t periodMs = 3400;
 
     if (cfg.ledMode == LED_MODE_TEMP_BREATH) {
         if (weatherValid && tempCurrent < cfg.tempColdC) {
             // 寒冷（默认 < 10°C）：蓝色呼吸
-            breathColor = strip.Color(0, 110, 255);
-            periodMs = 2800;
+            baseR = 0; baseG = 110; baseB = 255;
+            periodMs = 3200;
         } else if (weatherValid && tempCurrent > cfg.tempHotC) {
             // 炎热（默认 > 28°C）：红色呼吸
-            breathColor = strip.Color(255, 36, 20);
-            periodMs = 2600;
+            baseR = 255; baseG = 36; baseB = 20;
+            periodMs = 3000;
         } else {
             // 舒适温度或天气尚未抓取：使用色盘自定义颜色柔和呼吸
-            breathColor = rgbHexToStripColor(cfg.ledColor);
-            periodMs = 3600;
+            periodMs = 3800;
         }
     }
 
+    // 余弦呼吸波 + Gamma 2.2 感知校正 + 100Hz 时间抖动，低亮度依然丝滑无台阶
     float phase = static_cast<float>(now % periodMs) / static_cast<float>(periodMs);
-    float breath = 0.15f + 0.85f * (0.5f - 0.5f * cosf(phase * 2.0f * PI));
-    uint8_t bri = static_cast<uint8_t>(constrain(static_cast<int>(maxBri * breath), 1, 255));
-    strip.setBrightness(bri);
-    fillAllLeds(breathColor);
-    strip.show();
+    float wave = 0.5f - 0.5f * cosf(phase * 2.0f * PI);
+    float gammaWave = powf(wave, 2.2f);
+    float breath = 0.06f + 0.94f * gammaWave;
+    float scale = (maxBri / 255.0f) * breath;
+    showScaledDithered(baseR, baseG, baseB, scale);
 }
 
 ButtonEvent pollButton() {
