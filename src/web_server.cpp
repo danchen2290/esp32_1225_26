@@ -17,6 +17,7 @@ DNSServer dnsServer;
 bool inApMode = false;
 bool otaStarted = false;
 bool otaAuthorized = false;
+bool otaUploadSucceeded = false;
 volatile bool refreshRequested = false;
 volatile bool wifiReconnectRequested = false;
 
@@ -32,10 +33,18 @@ String getAuthPass() {
     return String(pass);
 }
 
-bool requireAuth() {
+bool isDigestAuthenticated() {
+    if (!server.hasHeader("Authorization") ||
+        !server.header("Authorization").startsWith("Digest ")) {
+        return false;
+    }
     String pass = getAuthPass();
-    if (!server.authenticate(WEB_AUTH_USER, pass.c_str())) {
-        server.requestAuthentication(BASIC_AUTH, "ESP32-FX-Weather", "Authentication Required");
+    return server.authenticate(WEB_AUTH_USER, pass.c_str());
+}
+
+bool requireAuth() {
+    if (!isDigestAuthenticated()) {
+        server.requestAuthentication(DIGEST_AUTH, "ESP32-FX-Weather", "Authentication Required");
         return false;
     }
     return true;
@@ -106,7 +115,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
       </div>
       <label class="chk"><input id="clearWifiPass" name="clearWifiPass" type="checkbox"> 开放网络（清除已保存的 Wi-Fi 密码）</label>
       <div>
-        <label>控制台 / OTA 登录密码（用户 admin，留空则不修改）</label>
+        <label>控制台 / OTA 登录密码（用户 admin，最长 31 字节，留空则不修改）</label>
         <input id="webPass" name="webPass" type="password" placeholder="留空保持当前密码">
       </div>
       <div class="grid">
@@ -194,11 +203,16 @@ async function loadStatus(populateForm){
 
 async function saveCfg(e){
   e.preventDefault();
+  const webPassVal = document.getElementById('webPass').value;
+  if (new TextEncoder().encode(webPassVal).length > 31) {
+    document.getElementById('msg').textContent = '保存失败：控制台 / OTA 密码最长 31 字节';
+    return;
+  }
   const body = {
     wifiSsid: document.getElementById('wifiSsid').value.trim(),
     wifiPass: document.getElementById('wifiPass').value,
     clearWifiPass: document.getElementById('clearWifiPass').checked,
-    webPass: document.getElementById('webPass').value,
+    webPass: webPassVal,
     fxIntervalSec: Number(document.getElementById('fxIntervalSec').value),
     weatherIntervalSec: Number(document.getElementById('weatherIntervalSec').value),
     pageSwitchSec: Number(document.getElementById('pageSwitchSec').value),
@@ -214,7 +228,11 @@ async function saveCfg(e){
     ws2812Brightness: Number(document.getElementById('ws2812Brightness').value)
   };
   const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  document.getElementById('msg').textContent = r.ok ? '配置已保存！如修改了 Wi-Fi 将自动重连。' : '保存失败';
+  let errTxt = '保存失败';
+  if (!r.ok) {
+    try { const j = await r.json(); if (j && j.error) errTxt = '保存失败：' + j.error; } catch (_) {}
+  }
+  document.getElementById('msg').textContent = r.ok ? '配置已保存！如修改了 Wi-Fi 或密码将自动重启生效。' : errTxt;
   document.getElementById('wifiPass').value = '';
   document.getElementById('webPass').value = '';
   document.getElementById('clearWifiPass').checked = false;
@@ -304,6 +322,12 @@ void handleSaveConfig() {
         return;
     }
 
+    const char* newWebPwdPrecheck = doc["webPass"] | "";
+    if (strlen(newWebPwdPrecheck) >= sizeof(AppConfig::webPass)) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"密码最长 31 字节\"}");
+        return;
+    }
+
     bool wifiChanged = false;
     bool webPassChanged = false;
     if (gState.lock()) {
@@ -361,8 +385,11 @@ void handleSaveConfig() {
     }
 
     if (webPassChanged && otaStarted) {
-        String pass = getAuthPass();
-        ArduinoOTA.setPassword(pass.c_str());
+        // ArduinoOTA 内部仅在首次初始化且密码为空时接受 setPassword()，
+        // 立即停止旧 OTA 服务并触发重启以应用新密码
+        ArduinoOTA.end();
+        otaStarted = false;
+        wifiReconnectRequested = true;
     }
     if (wifiChanged) {
         wifiReconnectRequested = true;
@@ -373,8 +400,8 @@ void handleSaveConfig() {
 void handleOtaUpload() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
-        String pass = getAuthPass();
-        otaAuthorized = server.authenticate(WEB_AUTH_USER, pass.c_str());
+        otaUploadSucceeded = false;
+        otaAuthorized = isDigestAuthenticated();
         if (!otaAuthorized) {
             Serial.println("[OTA] Unauthorized upload rejected");
             return;
@@ -391,18 +418,31 @@ void handleOtaUpload() {
     } else if (upload.status == UPLOAD_FILE_END) {
         if (!otaAuthorized) return;
         if (Update.end(true)) {
+            otaUploadSucceeded = true;
             Serial.printf("[OTA] Upload success: %u bytes\n", upload.totalSize);
         } else {
             Update.printError(Serial);
         }
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        if (otaAuthorized) {
+            Update.abort();
+        }
+        otaAuthorized = false;
+        otaUploadSucceeded = false;
+        Serial.println("[OTA] Upload aborted");
     }
 }
 
 void handleOtaDone() {
-    if (!otaAuthorized && !requireAuth()) {
+    bool wasAuthorized = otaAuthorized;
+    bool uploadOk = otaUploadSucceeded;
+    otaAuthorized = false;
+    otaUploadSucceeded = false;
+
+    if (!requireAuth()) {
         return;
     }
-    bool ok = !Update.hasError();
+    bool ok = wasAuthorized && uploadOk && !Update.hasError();
     server.sendHeader("Connection", "close");
     server.send(ok ? 200 : 500, "text/html; charset=utf-8",
                 ok ? "<h3>固件升级成功，设备正在重启...</h3>" : "<h3>固件升级失败，请检查串口日志。</h3>");

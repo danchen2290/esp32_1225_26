@@ -55,6 +55,22 @@ bool isAvailable() {
     return rtcFound;
 }
 
+bool pollPendingSync() {
+    if (!sntpSynced) return false;
+    time_t now = 0;
+    time(&now);
+    if (now > 1700000000L) {
+        sntpSynced = false;
+        if (rtcFound) {
+            rtc.adjust(DateTime(static_cast<uint32_t>(now)));
+            rtcTimeValid = true;
+            Serial.println("[RTC] DS3231 synced from NTP");
+        }
+        return true;
+    }
+    return false;
+}
+
 bool syncFromNtp(uint32_t timeoutMs) {
     // 使用 SNTP 回调确认本次确实收到新响应，避免把旧的 DS3231 时间误判为同步成功
     sntpSynced = false;
@@ -64,21 +80,12 @@ bool syncFromNtp(uint32_t timeoutMs) {
     configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
     uint32_t start = millis();
     while (millis() - start < timeoutMs) {
-        if (sntpSynced) {
-            time_t now = 0;
-            time(&now);
-            if (now > 1700000000L) {
-                if (rtcFound) {
-                    rtc.adjust(DateTime(static_cast<uint32_t>(now)));
-                    rtcTimeValid = true;
-                    Serial.println("[RTC] DS3231 synced from NTP");
-                }
-                return true;
-            }
+        if (pollPendingSync()) {
+            return true;
         }
         delay(100);
     }
-    Serial.println("[RTC] NTP sync timed out (keeping existing RTC state)");
+    Serial.println("[RTC] NTP sync timed out (will write back to DS3231 if fallback server responds later)");
     return false;
 }
 
