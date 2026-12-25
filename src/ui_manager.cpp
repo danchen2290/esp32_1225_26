@@ -722,29 +722,33 @@ void tick() {
         updateLockBadges();
         Serial.println("[UI] Button double-click: locked current page");
     } else if (btnEv == HardwareCtrl::ButtonEvent::LongPress) {
+        bool toggled = false;
         bool newLedEnabled = true;
         AppConfig cfgCopy;
         bool alertAct = false;
         bool wxValid = false;
         float tempCur = 0.0f;
-        if (gState.lock(pdMS_TO_TICKS(50))) {
+        if (gState.lock(pdMS_TO_TICKS(200))) {
             gState.config.ledEnabled = !gState.config.ledEnabled;
             newLedEnabled = gState.config.ledEnabled;
+            Storage::saveConfig(gState.config);
             gState.configVersion++;
             cfgCopy = gState.config;
             alertAct = gState.alertActive;
             wxValid = gState.weather.valid;
             tempCur = gState.weather.tempCurrent;
+            toggled = true;
             gState.unlock();
         }
-        Storage::saveConfig(cfgCopy);
-        HardwareCtrl::updateWs2812(cfgCopy, alertAct, wxValid, tempCur);
-        if (lblLedToast) {
-            lv_label_set_text(lblLedToast, newLedEnabled ? "灯效 开" : "灯效 关");
-            lv_obj_clear_flag(lblLedToast, LV_OBJ_FLAG_HIDDEN);
-            ledToastUntilMs = now + 1500;
+        if (toggled) {
+            HardwareCtrl::updateWs2812(cfgCopy, alertAct, wxValid, tempCur);
+            if (lblLedToast) {
+                lv_label_set_text(lblLedToast, newLedEnabled ? "灯效 开" : "灯效 关");
+                lv_obj_clear_flag(lblLedToast, LV_OBJ_FLAG_HIDDEN);
+                ledToastUntilMs = now + 1500;
+            }
+            Serial.printf("[UI] Button long-press: LED %s\n", newLedEnabled ? "ON" : "OFF");
         }
-        Serial.printf("[UI] Button long-press: LED %s\n", newLedEnabled ? "ON" : "OFF");
     }
 
     // 自动轮播滑屏动效（未锁定时生效）
