@@ -35,7 +35,7 @@ String getAuthPass() {
 bool requireAuth() {
     String pass = getAuthPass();
     if (!server.authenticate(WEB_AUTH_USER, pass.c_str())) {
-        server.requestAuthentication(BASIC_AUTH, "ESP32-FX-Weather", "Authentication Required");
+        server.requestAuthentication(DIGEST_AUTH, "ESP32-FX-Weather", "Authentication Required");
         return false;
     }
     return true;
