@@ -84,10 +84,15 @@ lv_obj_t* lblWxHum = nullptr;
 lv_obj_t* lblApBanner1 = nullptr;
 lv_obj_t* lblApBanner2 = nullptr;
 
+// Page lock badge (shown when user double-clicks micro-switch to hold current page)
+lv_obj_t* lblLockBadge1 = nullptr;
+lv_obj_t* lblLockBadge2 = nullptr;
+
 constexpr uint16_t ICON_SIZE = 44;
 
 bool currentIsDark = true;
 uint8_t currentPage = 0;
+bool pageLocked = false;
 uint32_t lastSwitchMs = 0;
 uint32_t lastClockMs = 0;
 uint32_t lastSeenDataVer = 0xFFFFFFFF;
@@ -99,9 +104,51 @@ void dispFlushCb(lv_disp_drv_t* disp, const lv_area_t* area, lv_color_t* color_p
     uint32_t h = (area->y2 - area->y1 + 1);
     tft.startWrite();
     tft.setAddrWindow(area->x1, area->y1, w, h);
-    tft.pushPixelsDMA(reinterpret_cast<uint16_t*>(&color_p->full), w * h);
+    tft.pushColors(reinterpret_cast<uint16_t*>(&color_p->full), w * h, true);
     tft.endWrite();
     lv_disp_flush_ready(disp);
+}
+
+void drawBootSelfTest() {
+    tft.fillScreen(TFT_BLACK);
+    int barW = SCREEN_WIDTH / 3;
+    tft.fillRect(0, 0, barW, 24, TFT_RED);
+    tft.fillRect(barW, 0, barW, 24, TFT_GREEN);
+    tft.fillRect(barW * 2, 0, SCREEN_WIDTH - barW * 2, 24, TFT_BLUE);
+    tft.drawRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, TFT_WHITE);
+
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.setTextSize(1);
+    tft.setCursor(10, 36);
+    tft.println("ESP32-S3 ST7735S OK");
+    tft.setTextColor(TFT_CYAN, TFT_BLACK);
+    tft.setCursor(10, 52);
+    tft.println("JPY FX & Tokyo Weather");
+    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+    tft.setCursor(10, 74);
+    tft.println("AP: ESP32-FX-Weather");
+    tft.setCursor(10, 88);
+    tft.println("PWD: esp32desk");
+    tft.setCursor(10, 102);
+    tft.println("URL: 192.168.4.1");
+}
+
+void updateLockBadges() {
+    if (!lblLockBadge1 || !lblLockBadge2) return;
+    if (pageLocked) {
+        lv_obj_clear_flag(lblLockBadge1, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(lblLockBadge2, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(lblLockBadge1, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lblLockBadge2, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void switchPageNext(uint32_t now) {
+    lastSwitchMs = now;
+    currentPage = (currentPage + 1) % 2;
+    lv_obj_t* target = (currentPage == 0) ? scrFx : scrWx;
+    lv_scr_load_anim(target, LV_SCR_LOAD_ANIM_MOVE_LEFT, 360, 0, false);
 }
 
 void drawFilledCircle(lv_obj_t* canvas, int cx, int cy, int r, lv_color_t col) {
@@ -304,6 +351,17 @@ void buildScreens() {
     lv_obj_align(lblApBanner1, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_add_flag(lblApBanner1, LV_OBJ_FLAG_HIDDEN);
 
+    lblLockBadge1 = lv_label_create(scrFx);
+    lv_obj_set_style_text_font(lblLockBadge1, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_bg_color(lblLockBadge1, lv_color_hex(0x0284C7), 0);
+    lv_obj_set_style_bg_opa(lblLockBadge1, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(lblLockBadge1, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_radius(lblLockBadge1, 3, 0);
+    lv_obj_set_style_pad_hor(lblLockBadge1, 4, 0);
+    lv_label_set_text(lblLockBadge1, "HOLD");
+    lv_obj_align(lblLockBadge1, LV_ALIGN_BOTTOM_RIGHT, -4, -3);
+    lv_obj_add_flag(lblLockBadge1, LV_OBJ_FLAG_HIDDEN);
+
     // ================= Screen 2: 东京天气与气温 =================
     scrWx = lv_obj_create(nullptr);
     lv_obj_clear_flag(scrWx, LV_OBJ_FLAG_SCROLLABLE);
@@ -373,6 +431,17 @@ void buildScreens() {
     lv_label_set_text(lblApBanner2, "热点密码: esp32desk");
     lv_obj_align(lblApBanner2, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_add_flag(lblApBanner2, LV_OBJ_FLAG_HIDDEN);
+
+    lblLockBadge2 = lv_label_create(scrWx);
+    lv_obj_set_style_text_font(lblLockBadge2, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_bg_color(lblLockBadge2, lv_color_hex(0x0284C7), 0);
+    lv_obj_set_style_bg_opa(lblLockBadge2, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(lblLockBadge2, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_radius(lblLockBadge2, 3, 0);
+    lv_obj_set_style_pad_hor(lblLockBadge2, 4, 0);
+    lv_label_set_text(lblLockBadge2, "HOLD");
+    lv_obj_align(lblLockBadge2, LV_ALIGN_BOTTOM_RIGHT, -4, -3);
+    lv_obj_add_flag(lblLockBadge2, LV_OBJ_FLAG_HIDDEN);
 }
 
 void refreshWidgetsFromState() {
@@ -535,8 +604,8 @@ namespace UiManager {
 void begin() {
     tft.init();
     tft.setRotation(SCREEN_ROTATION);
-    tft.setSwapBytes(true); // LVGL 小端 RGB565 -> ST7735S 高字节在前的 SPI DMA 顺序
-    tft.initDMA();
+    drawBootSelfTest();
+    vTaskDelay(pdMS_TO_TICKS(1500));
     tft.fillScreen(TFT_BLACK);
 
     lv_init();
@@ -601,12 +670,27 @@ void tick() {
         HardwareCtrl::updateWs2812(cfg, alertAct);
     }
 
-    // 自动轮播滑屏动效
-    if (now - lastSwitchMs >= static_cast<uint32_t>(switchSec) * 1000UL) {
-        lastSwitchMs = now;
-        currentPage = (currentPage + 1) % 2;
-        lv_obj_t* target = (currentPage == 0) ? scrFx : scrWx;
-        lv_scr_load_anim(target, LV_SCR_LOAD_ANIM_MOVE_LEFT, 360, 0, false);
+    // 微动开关手动控屏：单击切屏（锁定态下单击解除保持并恢复轮播）；双击保持当前屏
+    HardwareCtrl::ButtonEvent btnEv = HardwareCtrl::pollButton();
+    if (btnEv == HardwareCtrl::ButtonEvent::SingleClick) {
+        if (pageLocked) {
+            pageLocked = false;
+            lastSwitchMs = now;
+            updateLockBadges();
+            Serial.println("[UI] Button single-click: unlocked, resumed auto rotation");
+        } else {
+            switchPageNext(now);
+            Serial.println("[UI] Button single-click: switched page");
+        }
+    } else if (btnEv == HardwareCtrl::ButtonEvent::DoubleClick) {
+        pageLocked = true;
+        updateLockBadges();
+        Serial.println("[UI] Button double-click: locked current page");
+    }
+
+    // 自动轮播滑屏动效（未锁定时生效）
+    if (!pageLocked && (now - lastSwitchMs >= static_cast<uint32_t>(switchSec) * 1000UL)) {
+        switchPageNext(now);
     }
 }
 
