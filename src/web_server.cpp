@@ -33,9 +33,17 @@ String getAuthPass() {
     return String(pass);
 }
 
-bool requireAuth() {
+bool isDigestAuthenticated() {
+    if (!server.hasHeader("Authorization") ||
+        !server.header("Authorization").startsWith("Digest ")) {
+        return false;
+    }
     String pass = getAuthPass();
-    if (!server.authenticate(WEB_AUTH_USER, pass.c_str())) {
+    return server.authenticate(WEB_AUTH_USER, pass.c_str());
+}
+
+bool requireAuth() {
+    if (!isDigestAuthenticated()) {
         server.requestAuthentication(DIGEST_AUTH, "ESP32-FX-Weather", "Authentication Required");
         return false;
     }
@@ -393,8 +401,7 @@ void handleOtaUpload() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
         otaUploadSucceeded = false;
-        String pass = getAuthPass();
-        otaAuthorized = server.authenticate(WEB_AUTH_USER, pass.c_str());
+        otaAuthorized = isDigestAuthenticated();
         if (!otaAuthorized) {
             Serial.println("[OTA] Unauthorized upload rejected");
             return;
