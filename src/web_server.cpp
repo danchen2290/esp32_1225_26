@@ -376,6 +376,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 </div>
 
 <script>
+let ledEnabledDirty = false;
 function setLedColor(hex){
   const v = hex.toLowerCase();
   document.getElementById('ledColor').value = v;
@@ -428,6 +429,7 @@ function initRgbWheel(){
   cv.addEventListener('pointermove', (ev) => { if (dragging) pick(ev); });
   cv.addEventListener('pointerup', () => { dragging = false; });
   document.getElementById('ledColor').addEventListener('input', (ev) => setLedColor(ev.target.value));
+  document.getElementById('ledEnabled').addEventListener('change', () => { ledEnabledDirty = true; });
 }
 
 async function loadStatus(populateForm){
@@ -454,8 +456,11 @@ async function loadStatus(populateForm){
     document.getElementById('alertEnabled').checked = !!c.alertEnabled;
     document.getElementById('alertWhenBelow').value = c.alertWhenBelow ? '1' : '0';
     document.getElementById('ledEnabled').checked = !!c.ledEnabled;
+    ledEnabledDirty = false;
     if (c.ledColor) setLedColor(c.ledColor);
     document.getElementById('clearWifiPass').checked = false;
+  } else if (!ledEnabledDirty && d.config) {
+    document.getElementById('ledEnabled').checked = !!d.config.ledEnabled;
   }
 }
 
@@ -484,12 +489,14 @@ async function saveCfg(e){
     alertTargetRate: Number(document.getElementById('alertTargetRate').value),
     alertWhenBelow: document.getElementById('alertWhenBelow').value === '1',
     ws2812Brightness: Number(document.getElementById('ws2812Brightness').value),
-    ledEnabled: document.getElementById('ledEnabled').checked,
     ledMode: Number(document.getElementById('ledMode').value),
     ledColor: document.getElementById('ledColor').value,
     tempColdC: Number(document.getElementById('tempColdC').value),
     tempHotC: Number(document.getElementById('tempHotC').value)
   };
+  if (ledEnabledDirty) {
+    body.ledEnabled = document.getElementById('ledEnabled').checked;
+  }
   const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if (r.status === 401) { location.reload(); return; }
   let errTxt = '保存失败';
