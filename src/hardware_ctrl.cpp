@@ -16,8 +16,8 @@ namespace {
     bool btnLastRaw = true;
     bool btnStable = true;
     uint32_t btnLastChangeMs = 0;
-    bool btnPendingSingle = false;
-    uint32_t btnFirstPressMs = 0;
+    uint8_t btnClickCount = 0;
+    uint32_t btnLastReleaseMs = 0;
     uint32_t btnPressStartMs = 0;
     bool btnLongPressFired = false;
 
@@ -166,30 +166,35 @@ ButtonEvent pollButton() {
             // 检测到按下沿
             btnPressStartMs = now;
             btnLongPressFired = false;
-            if (btnPendingSingle && (now - btnFirstPressMs) <= BTN_DBLCLICK_MS) {
-                btnPendingSingle = false;
-                return ButtonEvent::DoubleClick;
+            if (btnClickCount > 0 && (now - btnLastReleaseMs) <= BTN_DBLCLICK_MS) {
+                btnClickCount++;
+            } else {
+                btnClickCount = 1;
             }
-            btnPendingSingle = true;
-            btnFirstPressMs = now;
         } else {
-            // 检测到松开沿：若已触发长按则清除 pending 状态
+            // 检测到松开沿：仅在未触发长按时才结算短按/双击
             if (btnLongPressFired) {
-                btnPendingSingle = false;
                 btnLongPressFired = false;
+                btnClickCount = 0;
+            } else {
+                btnLastReleaseMs = now;
+                if (btnClickCount >= 2) {
+                    btnClickCount = 0;
+                    return ButtonEvent::DoubleClick;
+                }
             }
         }
     }
 
-    // 持续按住 >= 800ms：触发长按切换灯效开关
+    // 持续按住 >= 800ms：触发长按切换灯效开关，并取消挂起的短按/双击
     if (!btnStable && !btnLongPressFired && (now - btnPressStartMs) >= BTN_LONGPRESS_MS) {
         btnLongPressFired = true;
-        btnPendingSingle = false;
+        btnClickCount = 0;
         return ButtonEvent::LongPress;
     }
 
-    if (btnPendingSingle && btnStable && (now - btnFirstPressMs) >= BTN_DBLCLICK_MS) {
-        btnPendingSingle = false;
+    if (btnClickCount == 1 && btnStable && (now - btnLastReleaseMs) >= BTN_DBLCLICK_MS) {
+        btnClickCount = 0;
         return ButtonEvent::SingleClick;
     }
 
